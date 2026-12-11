@@ -33,6 +33,7 @@ class Audio:
         self.processor_name = None
         self.processor_serial = None
         self.effect = 0
+        self.orbit = {"period": 12.0, "intensity": .6, "direction": -1}
         self.errors = tempfile.TemporaryFile(mode='w+t')
 
     def open(self):
@@ -162,6 +163,21 @@ class Audio:
             except (OSError, ValueError) as exc:
                 raise AudioError('Playback processor failed. Select an output to restart.') from exc
 
+    def set_orbit(self, **changes):
+        bounds = {'period': (3, 30), 'intensity': (0, 1), 'direction': (-1, 1)}
+        for key, value in changes.items():
+            if key not in bounds or not bounds[key][0] <= value <= bounds[key][1] or (key == 'direction' and value not in (-1, 1)):
+                raise AudioError('Invalid orbit control.')
+        self.orbit.update(changes)
+        if self.processor is not None:
+            if self.processor.poll() is not None:
+                raise AudioError('Playback processor failed. Select an output to restart.')
+            try:
+                self.processor.stdin.write(''.join(f'{key} {value}\n' for key, value in changes.items()))
+                self.processor.stdin.flush()
+            except (OSError, ValueError) as exc:
+                raise AudioError('Playback processor failed. Select an output to restart.') from exc
+
     @staticmethod
     def terminate(process):
         if process.poll() is None:
@@ -214,6 +230,7 @@ class Audio:
                 time.sleep(.02)
             else:
                 raise AudioError('Playback processor did not become ready.')
+            self.set_orbit(**self.orbit)
             self.processor_serial = props(processor)['object.serial']
             source = self.node(graph, SINK_NAME)
             target = next((o for o in self.devices(graph) if props(o).get('object.serial') == serial), None)

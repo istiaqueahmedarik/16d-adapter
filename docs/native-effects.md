@@ -24,14 +24,13 @@ Each source has an independent left-ear and right-ear FIR; each ear sums those
 two convolutions. The input is never averaged to mono. No source separation or
 head tracking is attempted.
 
-The orbit travels 360 degrees every 12 seconds. Elevation is ±22 degrees with two
+The initial orbit travels 360 degrees every 12 seconds. Elevation is ±21 degrees with two
 smooth height cycles per orbit. A mild gain/high-frequency variation expresses
 gentle distance change (gain .76–1 before fixed .32 effect headroom). The measured
 dataset radius stays 1.4 m: this is an artistic distance cue, not measured near-field
-acoustics. Bypass has none of that attenuation or filtering. Room reflections and
-editable orbit controls belong to subsequent tickets; they are absent here.
+acoustics. Bypass has none of that attenuation or filtering. Editable orbit controls are described below; Room reflections belong to ticket #10.
 
-Startup precomputes 240 points per orbit at 44.1 and 48 kHz. SOFA's returned
+Startup precomputes intensity/azimuth points at 44.1 and 48 kHz. SOFA's returned
 fractional delays in seconds are embedded in the FIRs without discarding interaural
 time cues. Kernels interpolate continuously between those points (updated every
 32 samples). The callback performs bounded FIR convolution on preallocated history;
@@ -116,3 +115,39 @@ the removed virtual speaker.
 After restricting the final binary to 44.1/48 kHz, all three GTK/native effect
 tests passed again in 36.7 seconds, including the full orbit, startup/Stop, and
 processor-crash silence/recovery checks.
+
+## Live orbit controls (#9)
+
+The control window offers orbit period **3–30 seconds per revolution** (0.5 s
+steps, initial **12 s**), intensity **0–100%** (initial **60%**), and clockwise /
+counterclockwise direction (initial **clockwise**). Direction is viewed from above:
+clockwise moves from the front toward the listener's right; SOFA +y is left, so
+clockwise decreases azimuth. Direction reversal preserves current phase. Controls
+can be prepared while stopped or in Bypass; Start sends their current settings
+before installing forwarding links. Bypass retains its unprocessed stereo copy.
+Session settings are not persisted.
+
+Intensity scales both height and artistic distance cues together: zero means a
+horizontal orbit and no distance gain/air variation; maximum reaches ±35° elevation
+with two height cycles per orbit and distance gain .60–1. Default 60% reaches ±21°
+and distance gain .76–1, before fixed .32 effect headroom. Sources remain independent
+at ±20° around the same orbit center. This remains a fixed-radius measured HRTF
+with artistic distance cues, not measured near-field reproduction.
+
+Startup precomputes five intensity planes (0/25/50/75/100%) over 240 azimuth points
+at each supported 44.1/48 kHz rate. The callback interpolates adjacent azimuth and
+intensity kernels every 32 samples. Control publication uses lock-free integer
+atomics, asserted at compile time; 50 ms exponential smoothing adjusts intensity
+and angular velocity without resetting phase. No HRTF loading, allocation, locks
+or I/O occurs in the callback. Unsupported rates and live rate changes still fail
+silent. Complete mode-transition/recovery acceptance belongs to ticket #11.
+
+`tests/test_orbit_controls.py` operates real GTK controls and captures only owned
+native null-output monitors. Its source has independent 440/3000 Hz left and
+997/6000 Hz right tones plus opposite-phase 1200 Hz (each channel peak ≤.22 full
+scale). It checks minimum/default/maximum period and intensity, reversal through
+spectral trajectories, source preservation, finite/headroom, Bypass, Stop and
+silence. Run serialized with `flock /tmp/16d-audio-test.lock /usr/bin/python3 -W
+ignore -m unittest discover -s tests -p test_orbit_controls.py -v`. Captured signal
+behavior does not establish subjective front/back, height or distance perception;
+headphone/earbud listening approval and physical latency remain pending.
