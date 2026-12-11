@@ -15,7 +15,7 @@ Requires an active desktop PipeWire/WirePlumber session, `pw-loopback`, `pw-link
 3. **Stop** silences forwarding and keeps the virtual speaker available. **Start** resumes the selected destination.
 4. Closing the window quits and removes the virtual speaker. Ubuntu then controls application routing.
 
-Use application and Ubuntu volume controls as usual. Selecting another device stops forwarding; press Start after selecting it. A removed selected output requires explicit selection again, including after reconnecting. This tool does not fall back to the default output while running.
+Use application and Ubuntu volume controls as usual. Selecting another available device while forwarding switches playback immediately. Selecting while stopped stays silent until Start. A removed selected output requires explicit selection again, including after reconnecting. This tool does not fall back to the default output while running.
 
 The native sink and forwarding node are named `16d.virtual-speaker` and `16d.virtual-speaker.forward`. The application owns their lifetime; no persistent PipeWire configuration is installed. A second normal launch presents the existing window through the desktop session bus.
 
@@ -25,6 +25,6 @@ The native sink and forwarding node are named `16d.virtual-speaker` and `16d.vir
 /usr/bin/python3 -m unittest discover -s tests -v
 ```
 
-Tests use the real GTK window controls and observe the live PipeWire graph. Run with no other 16d instance open, in an active graphical desktop session with at least one stereo physical output. The tests select and briefly link hardware, inject no sound, never change the default output, and remove only the tool's audio objects. They check lifecycle, Stop preserving the sink identity, Start/restart and exclusive forwarding topology. These observations establish graph behavior, not physical audibility, sound quality, volume response, or latency.
+Tests use the real GTK window controls and observe the live PipeWire graph. Run with no other 16d instance open, in an active graphical desktop session with at least one stereo physical output. The tests select and briefly link hardware, inject no sound, never change the default output, and remove only the tool's audio objects. They check lifecycle, Stop preserving the sink identity, Start/restart and exclusive forwarding topology. Switching tests create disposable native null outputs for removal/recreation and lost-link checks; they do not disconnect headphones or alter hardware profiles. Declared unavailable routes are excluded using live device metadata; unknown availability remains selectable. A disconnected destination or lost forwarding link clears selection and requires explicit reselection followed by Start. These observations establish graph behavior, not physical audibility, sound quality, volume response, or latency.
 
 **The ≤1 ms measured added-latency target is unverified.** Native loopback can incur graph scheduling overhead; there is no claim of zero delay. A configured buffer or graph latency is not a measurement of added audible delay. Paired direct-versus-virtual physical measurements with a common timing reference, repeated trials and uncertainty remain necessary. See [the specification](docs/spec.md).

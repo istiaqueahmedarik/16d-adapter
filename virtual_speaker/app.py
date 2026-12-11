@@ -71,11 +71,16 @@ class VirtualSpeakerApplication(Gtk.Application):
                 raise AudioError('Virtual speaker stopped. Close and reopen the tool.')
             devices = self.audio.devices(graph)
             serials = {props(o)['object.serial'] for o in devices}
-            disconnected = self.selected_serial is not None and self.selected_serial not in serials
+            disconnected = self.selected_serial is not None and (
+                self.selected_serial not in serials
+                or (self.running and not self.audio.forwarding_to(graph, self.selected_serial)))
             if disconnected:
                 self.audio.stop()
                 self.running = False
                 self.selected_serial = None
+                self.selector.handler_block_by_func(self.on_select)
+                self.selector.set_selected(0)
+                self.selector.handler_unblock_by_func(self.on_select)
             if [props(o) for o in devices] != [props(o) for o in self.devices]:
                 self.devices = devices
                 self.selector.handler_block_by_func(self.on_select)
@@ -109,13 +114,42 @@ class VirtualSpeakerApplication(Gtk.Application):
 
     def on_select(self, selector, _param):
         try:
+            was_running = self.running
             self.audio.stop()
             self.running = False
             index = selector.get_selected()
             self.selected_serial = props(self.devices[index - 1])['object.serial'] if 0 < index <= len(self.devices) else None
+            if was_running and self.selected_serial is not None:
+                self.audio.start(self.selected_serial)
+                self.running = True
             self.refresh()
         except (AudioError, OSError, subprocess.SubprocessError) as exc:
+            self.revoke_selection(exc)
+
+    def revoke_selection(self, exc):
+        try:
+            self.audio.stop()
+        except (AudioError, OSError, subprocess.SubprocessError):
+            # If owned links cannot be removed, removing the speaker is the
+            # fail-silent boundary rather than claiming forwarding stopped.
+            if self.timer:
+                GLib.source_remove(self.timer)
+                self.timer = None
+            self.audio.close()
+            self.selector.set_sensitive(False)
+            self.start_button.set_sensitive(False)
+            self.stop_button.set_sensitive(False)
+            self.running = False
+            self.selected_serial = None
             self.status.set_label(str(exc))
+            return
+        self.running = False
+        self.selected_serial = None
+        self.selector.handler_block_by_func(self.on_select)
+        self.selector.set_selected(0)
+        self.selector.handler_unblock_by_func(self.on_select)
+        self.refresh()
+        self.status.set_label(str(exc))
 
     def on_start(self, _button):
         try:
@@ -125,7 +159,7 @@ class VirtualSpeakerApplication(Gtk.Application):
             self.running = True
             self.refresh()
         except (AudioError, OSError, subprocess.SubprocessError) as exc:
-            self.status.set_label(str(exc))
+            self.revoke_selection(exc)
 
     def on_stop(self, _button):
         try:
@@ -133,7 +167,7 @@ class VirtualSpeakerApplication(Gtk.Application):
             self.running = False
             self.refresh()
         except (AudioError, OSError, subprocess.SubprocessError) as exc:
-            self.status.set_label(str(exc))
+            self.revoke_selection(exc)
 
     def do_shutdown(self):
         if self.audio:

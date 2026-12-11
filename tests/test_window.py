@@ -47,6 +47,8 @@ def controls(widget):
 class WindowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if hasattr(cls, "application"):
+            return
         cls.application = VirtualSpeakerApplication()
         cls.application.register(None)
 
