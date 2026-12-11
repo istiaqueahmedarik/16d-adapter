@@ -14,7 +14,9 @@
 #include "room.h"
 
 #define STEPS 240
+#define LEVELS 5
 #define TAPS 1280
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "RT controls require lock-free int atomics");
 #define HISTORY 2048
 #define RATES 2
 static const unsigned rates[RATES] = {44100, 48000};
@@ -30,13 +32,15 @@ struct renderer {
     float air[2];
     double phase;
     atomic_int mode, fault;
+    atomic_int period_ms, intensity_milli, direction;
+    double intensity, velocity;
     _Atomic float room_amount;
     struct room room;
     char control[128];
     unsigned used;
 };
-static float *kernel(struct bank *b, unsigned step, unsigned source, unsigned ear) {
-    return b->ir + (((step % STEPS) * 2 + source) * 2 + ear) * TAPS;
+static float *kernel(struct bank *b, unsigned level, unsigned step, unsigned source, unsigned ear) {
+    return b->ir + (((level * STEPS + step % STEPS) * 2 + source) * 2 + ear) * TAPS;
 }
 /* SOFA axes: +x front, +y left, +z above. Both stereo sources orbit together. */
 static int load_bank(struct bank *b, const char *path, unsigned rate) {
@@ -47,13 +51,14 @@ static int load_bank(struct bank *b, const char *path, unsigned rate) {
         if (sofa) mysofa_close(sofa);
         return -1;
     }
-    b->ir = calloc(STEPS * 4 * TAPS, sizeof(float));
+    b->ir = calloc(LEVELS * STEPS * 4 * TAPS, sizeof(float));
     float *left = calloc(n, sizeof(float)), *right = calloc(n, sizeof(float));
     if (!b->ir || !left || !right) { free(left); free(right); mysofa_close(sofa); return -1; }
     b->taps = 0;
+    for (unsigned level = 0; level < LEVELS; level++)
     for (unsigned s = 0; s < STEPS; s++) {
         double phase = 2 * M_PI * s / STEPS;
-        double elevation = (22.0 * M_PI / 180) * sin(2 * phase);
+        double elevation = (35.0 * level / (LEVELS - 1) * M_PI / 180) * sin(2 * phase);
         /* Fixed measured radius; distance impression is gain/air absorption below. */
         for (unsigned source = 0; source < 2; source++) {
             double azimuth = phase + (source == 0 ? 20 : -20) * M_PI / 180;
@@ -66,7 +71,7 @@ static int load_bank(struct bank *b, const char *path, unsigned rate) {
                 if (!isfinite(delay) || delay < 0 || delay > 126) goto fail;
                 unsigned offset = (unsigned)floor(delay);
                 float fraction = delay - offset;
-                float *ir = kernel(b, s, source, ear), *raw = ear == 0 ? left : right;
+                float *ir = kernel(b, level, s, source, ear), *raw = ear == 0 ? left : right;
                 for (int tap = 0; tap < n; tap++) {
                     if (!isfinite(raw[tap])) goto fail;
                     ir[offset + tap] += raw[tap] * (1 - fraction);
@@ -112,12 +117,21 @@ static void process(void *userdata, struct spa_io_position *position) {
     for (unsigned frame = 0; frame < count; frame++) {
         if (frame % 32 == 0 && mode) {
             double step = r->phase * STEPS;
+            double strength = r->intensity * (LEVELS - 1);
+            unsigned level = (unsigned)strength;
+            unsigned next = level < LEVELS - 1 ? level + 1 : level;
+            float blend = strength - level;
             unsigned s = (unsigned)step;
             float fraction = step - s;
             for (unsigned source = 0; source < 2; source++)
                 for (unsigned ear = 0; ear < 2; ear++) {
-                    float *a = kernel(bank, s, source, ear), *b = kernel(bank, s + 1, source, ear);
-                    for (int t = 0; t < bank->taps; t++) coefficients[source][ear][t] = a[t] + fraction * (b[t] - a[t]);
+                    float *a = kernel(bank, level, s, source, ear), *b = kernel(bank, level, s + 1, source, ear);
+                    float *c = kernel(bank, next, s, source, ear), *d = kernel(bank, next, s + 1, source, ear);
+                    for (int t = 0; t < bank->taps; t++) {
+                        float low = a[t] + fraction * (b[t] - a[t]);
+                        float high = c[t] + fraction * (d[t] - c[t]);
+                        coefficients[source][ear][t] = low + blend * (high - low);
+                    }
                 }
         }
         float dry[2] = {input[0] ? input[0][frame] : 0, input[1] ? input[1][frame] : 0};
@@ -126,7 +140,7 @@ static void process(void *userdata, struct spa_io_position *position) {
         for (unsigned c = 0; c < 2; c++) r->history[c][r->cursor] = r->history[c][r->cursor + HISTORY] = isfinite(dry[c]) ? dry[c] : 0;
         float result[2] = {dry[0], dry[1]};
         if (mode) {
-            float distance = .88f + .12f * cos(2 * M_PI * r->phase);
+            float distance = 1 - .2f * r->intensity * (1 - cos(2 * M_PI * r->phase));
             for (unsigned ear = 0; ear < 2; ear++) {
                 float value = 0;
                 for (unsigned source = 0; source < 2; source++) {
@@ -146,8 +160,14 @@ static void process(void *userdata, struct spa_io_position *position) {
             if (!isfinite(result[c])) atomic_store(&r->fault, 1);
             output[c][frame] = atomic_load(&r->fault) ? 0 : result[c];
         }
-        r->phase += 1.0 / (12.0 * rate);
+        /* 50 ms parameter smoothing, continuous phase even on direction reversal. */
+        double smoothing = 1.0 / (.05 * rate);
+        r->intensity += smoothing * (atomic_load(&r->intensity_milli) / 1000.0 - r->intensity);
+        double target_velocity = atomic_load(&r->direction) * 1000.0 / atomic_load(&r->period_ms);
+        r->velocity += smoothing * (target_velocity - r->velocity);
+        r->phase += r->velocity / rate;
         if (r->phase >= 1) r->phase -= 1;
+        if (r->phase < 0) r->phase += 1;
     }
 }
 static void state_changed(void *data, enum pw_filter_state old, enum pw_filter_state state, const char *error) {
@@ -179,7 +199,17 @@ static void control(void *data, int fd, uint32_t mask) {
                 if (end == r->control + 5 || *end || !isfinite(amount) || amount < 0 || amount > 1)
                     atomic_store(&r->fault, 1);
                 else atomic_store(&r->room_amount, amount);
-            } else atomic_store(&r->fault, 1);
+            }
+            else {
+                double value; char trailing;
+                if (sscanf(r->control, "period %lf %c", &value, &trailing) == 1 && isfinite(value) && value >= 3 && value <= 30)
+                    atomic_store(&r->period_ms, (int)lround(value * 1000));
+                else if (sscanf(r->control, "intensity %lf %c", &value, &trailing) == 1 && isfinite(value) && value >= 0 && value <= 1)
+                    atomic_store(&r->intensity_milli, (int)lround(value * 1000));
+                else if (sscanf(r->control, "direction %lf %c", &value, &trailing) == 1 && (value == -1 || value == 1))
+                    atomic_store(&r->direction, (int)value);
+                else atomic_store(&r->fault, 1);
+            }
             r->used = 0;
         } else if (r->used < sizeof(r->control) - 1) r->control[r->used++] = buffer[i];
         else atomic_store(&r->fault, 1);
@@ -190,6 +220,8 @@ int main(int argc, char **argv) {
     struct renderer *r = calloc(1, sizeof(*r));
     if (!r) return 1;
     atomic_init(&r->mode, atoi(argv[2])); atomic_init(&r->fault, 0);
+    atomic_init(&r->period_ms, 12000); atomic_init(&r->intensity_milli, 600); atomic_init(&r->direction, -1);
+    r->intensity = .6; r->velocity = -1.0 / 12;
     atomic_init(&r->room_amount, .2f);
     prctl(PR_SET_PDEATHSIG, SIGTERM);
     if (getppid() == 1) return 1;

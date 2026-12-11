@@ -48,6 +48,21 @@ class VirtualSpeakerApplication(Gtk.Application):
         self.effect_selector.connect('notify::selected', self.on_effect)
         box.append(self.effect_selector)
         box.append(Gtk.Label(label='16D is designed for stereo headphones or earbuds.', xalign=0, wrap=True))
+        for name, label, lower, upper, step, initial in (
+                ('orbit-period', 'Orbit period (seconds)', 3, 30, .5, 12),
+                ('orbit-intensity', 'Intensity (%) — height and distance', 0, 100, 1, 60)):
+            box.append(Gtk.Label(label=label, xalign=0))
+            scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lower, upper, step)
+            scale.set_name(name)
+            scale.set_digits(1 if name == 'orbit-period' else 0)
+            scale.set_draw_value(True)
+            scale.set_value(initial)
+            scale.connect('value-changed', self.on_orbit)
+            box.append(scale)
+        self.direction_selector = Gtk.DropDown.new_from_strings(['Clockwise', 'Counterclockwise'])
+        self.direction_selector.connect('notify::selected', self.on_direction)
+        box.append(Gtk.Label(label='Orbit direction (viewed from above)', xalign=0))
+        box.append(self.direction_selector)
         box.append(Gtk.Label(label='Room amount (0–1)', xalign=0))
         self.room_amount = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, .01)
         self.room_amount.set_name('room-amount')
@@ -128,6 +143,23 @@ class VirtualSpeakerApplication(Gtk.Application):
         try:
             if self.audio:
                 self.audio.set_effect(selector.get_selected())
+        except (AudioError, OSError, subprocess.SubprocessError) as exc:
+            self.revoke_selection(exc)
+
+    def on_orbit(self, scale):
+        try:
+            if self.audio:
+                if scale.get_name() == 'orbit-period':
+                    self.audio.set_orbit(period=scale.get_value())
+                else:
+                    self.audio.set_orbit(intensity=scale.get_value() / 100)
+        except (AudioError, OSError, subprocess.SubprocessError) as exc:
+            self.revoke_selection(exc)
+
+    def on_direction(self, selector, _param):
+        try:
+            if self.audio:
+                self.audio.set_orbit(direction=-1 if selector.get_selected() == 0 else 1)
         except (AudioError, OSError, subprocess.SubprocessError) as exc:
             self.revoke_selection(exc)
 
