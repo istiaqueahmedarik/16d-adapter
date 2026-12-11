@@ -109,3 +109,15 @@ Physical listening duration in this work is **0 seconds**; audible glitches were
 listening nor an endurance result. The ≤1 ms criterion must stay unverified until
 adequate physical measurements and stability evidence support it. See
 [device-switching limits](device-switching-verification.md) for polling/route caveats.
+
+
+## 16D acceptance extension (#12)
+
+The baseline record above predates effects. Current effect/control/transition and
+failure evidence, including the later full-suite default-preservation failure,
+is in [native-effects.md](native-effects.md). Separate effect-labeled latency
+analysis and processed-onset caveats are in [latency.md](latency.md). The current
+[evidence ledger and headphone approval walkthrough](listening-acceptance.md)
+separate bounded native multitone playback from still-pending physical delay,
+representative music/voice/application listening and actual listener approval.
+Do not interpret this historic baseline or any generated report as closing #12.
