@@ -7,23 +7,13 @@ import wave
 from unittest.mock import patch
 import numpy as np
 from gi.repository import Gtk, GLib
-import test_effects
+import effects_fixture
 import test_switching
-from test_window import WindowFixture, controls, settle, graph, speaker_nodes
+from test_window import controls, settle, graph, speaker_nodes
 from test_switching import properties
 
 
-class TransitionTest(WindowFixture):
-    setUp = test_switching.SwitchingTest.setUp
-    tearDown = test_switching.SwitchingTest.tearDown
-    create_output = test_switching.SwitchingTest.create_output
-    output = test_switching.SwitchingTest.output
-    select = test_switching.SwitchingTest.select
-    links = test_switching.SwitchingTest.links
-    record = test_effects.EffectsTest.record
-    effect_selector = test_effects.EffectsTest.effect_selector
-    crash_processor = test_effects.EffectsTest.crash_processor
-
+class TransitionTest(effects_fixture.EffectsFixture):
     def test_modes_and_parameters_have_bounded_sample_steps(self):
         with tempfile.TemporaryDirectory(prefix='16d-transition-') as directory:
             path = pathlib.Path(directory) / 'constant-stereo.wav'

@@ -4,24 +4,13 @@ import subprocess
 import tempfile
 import wave
 import numpy as np
-import test_effects
+import effects_fixture
 from gi.repository import Gtk
-import test_window as fixture
-import test_switching as switching
 from test_window import controls, settle, speaker_nodes
 from test_switching import properties
 
 
-class RoomTest(fixture.WindowFixture):
-    setUp = switching.SwitchingTest.setUp
-    tearDown = switching.SwitchingTest.tearDown
-    create_output = switching.SwitchingTest.create_output
-    output = switching.SwitchingTest.output
-    select = switching.SwitchingTest.select
-    links = switching.SwitchingTest.links
-    record = test_effects.EffectsTest.record
-    effect_selector = test_effects.EffectsTest.effect_selector
-
+class RoomTest(effects_fixture.EffectsFixture):
     def test_room_amount_controls_short_stereo_reflections_and_preserves_silence(self):
         room = next((w for w in controls(self.window) if isinstance(w, Gtk.Scale)
                      and w.get_name() == 'room-amount'), None)
