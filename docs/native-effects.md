@@ -28,8 +28,8 @@ The orbit travels 360 degrees every 12 seconds. Elevation is ±22 degrees with t
 smooth height cycles per orbit. A mild gain/high-frequency variation expresses
 gentle distance change (gain .76–1 before fixed .32 effect headroom). The measured
 dataset radius stays 1.4 m: this is an artistic distance cue, not measured near-field
-acoustics. Bypass has none of that attenuation or filtering. Room reflections and
-editable orbit controls belong to subsequent tickets; they are absent here.
+acoustics. Bypass has none of that attenuation or filtering. Room reflections are described below. Editable orbit controls are delivered
+separately in ticket #9.
 
 Startup precomputes 240 points per orbit at 44.1 and 48 kHz. SOFA's returned
 fractional delays in seconds are embedded in the FIRs without discarding interaural
@@ -116,3 +116,54 @@ the removed virtual speaker.
 After restricting the final binary to 44.1/48 kHz, all three GTK/native effect
 tests passed again in 36.7 seconds, including the full orbit, startup/Stop, and
 processor-crash silence/recovery checks.
+
+## Adjustable Room amount (ticket #10)
+
+The Room amount slider ranges from **0.00 to 1.00**, in .01 keyboard increments,
+starting at **0.20** on each launch. Zero disables the reflections; the maximum
+remains deliberately restrained. Changes travel from the real GTK window through
+native control IPC and are smoothed with a 20ms time constant. Settings made while
+stopped are applied before forwarding starts. The amount affects 16D only; Bypass
+continues copying each corresponding input sample without attenuation or room tails.
+
+After stereo HRTF rendering, four damped early reflections at 23, 37, 53 and 71ms
+use separate stereo histories and alternating same-ear/cross-ear paths. Their
+positive weights sum to .145 at maximum Room (.029 at the default). A one-pole
+low-pass damps reflection transients. The direct HRTF response stays unchanged,
+with the existing .32 spatial headroom. There is no recursive feedback or sustained
+reverberation network. A single impulse's last reflected arrival occurs 71ms after
+the corresponding HRTF response; the damping filter then decays exponentially,
+with tiny states explicitly zeroed. At the tested rates/level, captured output is
+exactly silent by 125ms after onset. This is an intentionally small room impression,
+not an accurate model of a measured room. The restrained weights and damping aim
+to preserve dialogue, but perceived voice clarity and room impression still need
+the listener's headphone approval.
+
+All delay storage lives in the startup-allocated renderer. The native callback
+uses bounded arithmetic on that storage, with no allocation, locks, I/O or SOFA
+lookups. Stop terminates the renderer after revoking its links; quit removes its
+owned graph resources. The room path introduces no direct transport delay and
+retains the dry spatial response alongside its delayed copies; that statement is
+algorithmic accounting, not a measured physical latency claim.
+
+The real-window `tests/test_room.py` exercises Room 0/default/max against isolated
+software outputs, using independent left +12000 PCM impulses and right -8000 PCM
+impulses 250ms apart. It checks strict Bypass channel preservation/no delayed copies,
+adjustable late energy, finite unclipped output below 16000 PCM, finite decay,
+stereo differences, unselected-output silence and Stop silence. Its fixture checks
+quit cleanup and preserves desktop defaults. Existing effect tests additionally
+cover processor-crash silence and independent multi-tone stereo content. Run audio
+graph suites serialized with `flock /tmp/16d-audio-test.lock`; for example:
+
+```sh
+flock /tmp/16d-audio-test.lock /usr/bin/python3 -m unittest discover -s tests -p test_room.py -v
+```
+
+Set `SIXTEEND_EVIDENCE_DIR` to retain the three captured Room waveforms. The first
+red test failed because the real GTK Room control did not exist. The first green
+run measured mean delayed-window energy 0 / 542.25 / 25822.2 PCM-squared samples
+for Room 0 / .2 / 1 respectively. Orbit position differs between captures, so this
+checks adjustable reflections rather than a calibrated wet/dry ratio. These are
+live software-monitor signal checks, not physical latency or subjective listening
+acceptance. Original signal artifacts and red/green logs are in
+`/tmp/16d-implementation-20261211` for the implementation session.

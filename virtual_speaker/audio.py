@@ -33,6 +33,7 @@ class Audio:
         self.processor_name = None
         self.processor_serial = None
         self.effect = 0
+        self.room_amount = .2
         self.errors = tempfile.TemporaryFile(mode='w+t')
 
     def open(self):
@@ -162,6 +163,19 @@ class Audio:
             except (OSError, ValueError) as exc:
                 raise AudioError('Playback processor failed. Select an output to restart.') from exc
 
+    def set_room_amount(self, amount):
+        if not 0 <= amount <= 1:
+            raise AudioError('Room amount must be between 0 and 1.')
+        self.room_amount = amount
+        if self.processor is not None:
+            if self.processor.poll() is not None:
+                raise AudioError('Playback processor failed. Select an output to restart.')
+            try:
+                self.processor.stdin.write('room ' + str(amount) + '\n')
+                self.processor.stdin.flush()
+            except (OSError, ValueError) as exc:
+                raise AudioError('Playback processor failed. Select an output to restart.') from exc
+
     @staticmethod
     def terminate(process):
         if process.poll() is None:
@@ -214,6 +228,7 @@ class Audio:
                 time.sleep(.02)
             else:
                 raise AudioError('Playback processor did not become ready.')
+            self.set_room_amount(self.room_amount)
             self.processor_serial = props(processor)['object.serial']
             source = self.node(graph, SINK_NAME)
             target = next((o for o in self.devices(graph) if props(o).get('object.serial') == serial), None)
