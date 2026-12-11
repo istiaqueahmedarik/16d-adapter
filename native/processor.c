@@ -11,6 +11,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/prctl.h>
+#include "room.h"
 
 #define STEPS 240
 #define LEVELS 5
@@ -33,6 +34,8 @@ struct renderer {
     atomic_int mode, fault;
     atomic_int period_ms, intensity_milli, direction;
     double intensity, velocity;
+    _Atomic float room_amount;
+    struct room room;
     char control[128];
     unsigned used;
 };
@@ -108,6 +111,7 @@ static void process(void *userdata, struct spa_io_position *position) {
     }
     struct bank *bank = &r->banks[bindex];
     int mode = atomic_load(&r->mode);
+    float room_amount = atomic_load(&r->room_amount);
     /* One interpolated FIR per source/ear per small subblock, no allocations/locks/I/O. */
     float coefficients[2][2][TAPS];
     for (unsigned frame = 0; frame < count; frame++) {
@@ -149,6 +153,9 @@ static void process(void *userdata, struct spa_io_position *position) {
                 result[ear] = .32f * distance * (distance * value + (1 - distance) * r->air[ear]);
             }
         }
+        float reflected[2] = {mode ? result[0] : 0, mode ? result[1] : 0};
+        room_process(&r->room, reflected, rate, room_amount);
+        if (mode) { result[0] = reflected[0]; result[1] = reflected[1]; }
         for (unsigned c = 0; c < 2; c++) {
             if (!isfinite(result[c])) atomic_store(&r->fault, 1);
             output[c][frame] = atomic_load(&r->fault) ? 0 : result[c];
@@ -186,6 +193,13 @@ static void control(void *data, int fd, uint32_t mask) {
             r->control[r->used] = 0;
             if (!strcmp(r->control, "mode 0")) atomic_store(&r->mode, 0);
             else if (!strcmp(r->control, "mode 1")) atomic_store(&r->mode, 1);
+            else if (!strncmp(r->control, "room ", 5)) {
+                char *end;
+                float amount = strtof(r->control + 5, &end);
+                if (end == r->control + 5 || *end || !isfinite(amount) || amount < 0 || amount > 1)
+                    atomic_store(&r->fault, 1);
+                else atomic_store(&r->room_amount, amount);
+            }
             else {
                 double value; char trailing;
                 if (sscanf(r->control, "period %lf %c", &value, &trailing) == 1 && isfinite(value) && value >= 3 && value <= 30)
@@ -208,6 +222,7 @@ int main(int argc, char **argv) {
     atomic_init(&r->mode, atoi(argv[2])); atomic_init(&r->fault, 0);
     atomic_init(&r->period_ms, 12000); atomic_init(&r->intensity_milli, 600); atomic_init(&r->direction, -1);
     r->intensity = .6; r->velocity = -1.0 / 12;
+    atomic_init(&r->room_amount, .2f);
     prctl(PR_SET_PDEATHSIG, SIGTERM);
     if (getppid() == 1) return 1;
     for (unsigned i = 0; i < RATES; i++) if (load_bank(&r->banks[i], argv[3], rates[i]) < 0) return 1;
