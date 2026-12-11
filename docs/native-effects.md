@@ -1,0 +1,118 @@
+# Native live playback effects (ticket #8)
+
+The GTK window starts stopped with Bypass selected. Start creates one native C
+PipeWire `pw_filter`, then installs exactly four owned links: virtual-speaker
+monitor FL/FR → processor FL/FR → selected output FL/FR. No direct parallel route
+exists. Bypass copies input float samples to the corresponding outputs. Python
+only controls native resources and sends small newline commands; it never handles
+audio samples. Stop revokes links before terminating the processor, preserving the
+independently owned virtual speaker. Quit also removes that speaker.
+
+Health checks cover exact channel endpoints on both edges and the processor's
+object serial/process lifetime. Processor exit, lost links, unsupported graph
+sample rate, invalid/nonfinite signal, and output identity/availability changes
+silence forwarding and require explicit selection and Start. A bad signal is
+silenced in the native callback before the main loop exits; the GTK status latches
+a failure. There is no automatic Bypass or output fallback.
+
+## Spatial rendering
+
+16D uses the real MIT KEMAR normal-pinna measured HRIR dataset, loaded through
+libmysofa at startup. Separate left/right incoming channels become two virtual
+sources at orbit center ±20 degrees, with the same elevation/distance trajectory.
+Each source has an independent left-ear and right-ear FIR; each ear sums those
+two convolutions. The input is never averaged to mono. No source separation or
+head tracking is attempted.
+
+The orbit travels 360 degrees every 12 seconds. Elevation is ±22 degrees with two
+smooth height cycles per orbit. A mild gain/high-frequency variation expresses
+gentle distance change (gain .76–1 before fixed .32 effect headroom). The measured
+dataset radius stays 1.4 m: this is an artistic distance cue, not measured near-field
+acoustics. Bypass has none of that attenuation or filtering. Room reflections and
+editable orbit controls belong to subsequent tickets; they are absent here.
+
+Startup precomputes 240 points per orbit at 44.1 and 48 kHz. SOFA's returned
+fractional delays in seconds are embedded in the FIRs without discarding interaural
+time cues. Kernels interpolate continuously between those points (updated every
+32 samples). The callback performs bounded FIR convolution on preallocated history;
+there are no allocations, SOFA lookups, file I/O, or locks in it. Input/output must
+be finite. Other graph rates and live graph rate changes fail silent instead of using wrong-rate coefficients or mixing sample histories.
+Mode changes in this slice update the native mode immediately; the later transition
+ticket adds dry/wet smoothing and further fault/transition checks.
+
+## Build and runtime prerequisites
+
+Run `native/build.sh` with `cc`, `pkg-config`, PipeWire/SPA and libmysofa development
+headers installed. Or run `native/build.sh --local-deps` to privately extract Ubuntu
+headers without upgrading the desktop runtime. A pre-extracted dependency root can
+be supplied as `SIXTEEND_DEV_ROOT=/path/to/root native/build.sh`. Build output is
+ignored under `native/build/`; run `run.sh` after building. Missing native binary
+produces a visible Start error and no forwarding.
+
+Runtime libraries are `libpipewire-0.3.so.0` and `libmysofa.so.1`. The system dataset
+must exist at `/usr/share/libmysofa/MIT_KEMAR_normal_pinna.sofa`; `SIXTEEND_HRTF` can
+explicitly select another compatible local dataset. No audio assets or third-party
+source are vendored. This slice was built against locally extracted Ubuntu
+PipeWire 1.6.2 development headers and libmysofa 1.3.3, using installed runtimes.
+
+## Data provenance and licensing
+
+MIT KEMAR measurements: Copyright 1994 Bill Gardner and Keith Martin, MIT Media Lab
+Machine Listening Group. The authors permit research/commercial use with citation;
+see the [original KEMAR dataset and terms](https://sound.media.mit.edu/resources/KEMAR.html)
+and the installed `/usr/share/doc/libmysofa1/copyright`. libmysofa is BSD-3-Clause;
+the dataset has its own terms. We rely on the system-installed data and libraries
+rather than redistributing them. The [PipeWire filter tutorial](https://docs.pipewire.org/page_tutorial7.html)
+and [libmysofa API](https://github.com/hoene/libmysofa) informed the integration.
+
+## Evidence limits
+
+Real GTK/native-graph and isolated software-monitor tests establish topology,
+Bypass channel preservation, independent input tone retention, finite unclipped
+output at a documented test level (three 2400-PCM-peak tones in each input channel),
+time-varying spectral cues over more than a full orbit, and fault/Stop silence.
+They cannot establish convincing front/back, height or distance perception for a
+listener, physical latency, room impression, or absence of audible glitches under
+all loads. Generic non-individualized HRTFs do not guarantee perception. User
+headphone listening and calibrated physical measurements remain pending.
+
+### Initial software verification (2026-12-11)
+
+The integrated checks use the real GTK controls and native graph, with captured
+signals confined to disposable null outputs. The 13-second orbit capture retains
+both independent stereo source signatures (including an opposite-polarity shared
+tone that would cancel under a mono collapse), varies spectral ratios, and peaked
+at 6542 PCM units in the full-suite run for three 2400-peak tones per input channel. These are signal
+checks, not headphone perception acceptance. The repeated lifecycle signal fixture
+uses a 180-second source: its three Stop/Start/switch cycles and removal/recovery
+needed 46.6 seconds in one run, exceeding its previous 40-second source.
+
+A separate private PipeWire daemon probe on an Intel Core i5-11300H used known
+mono-left and differing-stereo tones, a 256-frame quantum, and four seconds of
+measurement after a half-second warmup. At 44.1 kHz, the native process used
+28.7–29.7% of one logical CPU; at 48 kHz, 33.9–34.1%. Five `pw-top` samples per
+trial reported native ERR=0 and BUSY 1.6–1.9 ms; captured output was finite and
+nonzero. This is short software-render evidence, not worst-case callback timing,
+long-duration stability, physical latency, or listening acceptance.
+
+The experimental 96 kHz version was killed with SIGKILL during warmup in both
+signal trials, before a valid CPU baseline. Its cause was not established. This
+release therefore accepts only 44.1/48 kHz and fails silent for 96 kHz and other
+rates. The successful steady-state measurements precede that restriction and the
+additional defensive clock/count guards; they do not imply 96 kHz support.
+
+The final restricted binary was also exercised at 96 kHz with mono-left and
+stereo known signals in the private daemon. Both runs exited with code 1 and an
+explicit supported-rate error; captures of 455424 and 457984 stereo frames were
+finite and exactly zero. This verifies the unsupported-rate silence guard.
+
+The full repository suite passed 22 tests in 151.5 seconds. Source, Stop and
+unselected-output recordings remained isolated from physical playback; the
+repeated lifecycle run measured full-volume RMS 2120.9 and quarter-volume RMS
+33.1, with stopped/unselected RMS below one PCM unit. Desktop default metadata
+was checked, allowing Ubuntu policy fallback only when its configured choice was
+the removed virtual speaker.
+
+After restricting the final binary to 44.1/48 kHz, all three GTK/native effect
+tests passed again in 36.7 seconds, including the full orbit, startup/Stop, and
+processor-crash silence/recovery checks.

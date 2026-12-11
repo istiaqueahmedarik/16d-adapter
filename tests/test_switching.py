@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 import test_window as fixture
-from test_window import controls, default_outputs, graph, settle, speaker_nodes
+from test_window import controls, default_outputs, graph, settle, speaker_nodes, assert_defaults_preserved
 from gi.repository import Gtk
 
 
@@ -69,8 +69,11 @@ class SwitchingTest(fixture.WindowFixture):
 
     def links(self):
         nodes = graph()
-        own = next(o for o in nodes if properties(o).get('node.name') == '16d.virtual-speaker')
-        return [o for o in nodes if o.get('info', {}).get('output-node-id') == own['id']]
+        processor = next((o for o in nodes if o['type'].endswith(':Node')
+                          and properties(o).get('node.name', '').startswith('16d.processor.')), None)
+        if processor is None:
+            return []
+        return [o for o in nodes if o.get('info', {}).get('output-node-id') == processor['id']]
 
     def tearDown(self):
         if hasattr(self, 'window'):
@@ -80,7 +83,7 @@ class SwitchingTest(fixture.WindowFixture):
             obj = next((o for o in graph() if properties(o).get('node.name') == name), None)
             if obj:
                 subprocess.run(['pw-cli', 'destroy', str(obj['id'])], check=True, capture_output=True)
-        self.assertEqual(default_outputs(), self.before)
+        assert_defaults_preserved(self, self.before)
 
     def test_graph_control_failure_keeps_sink_silent_until_explicit_recovery(self):
         self.select('a')
@@ -241,7 +244,7 @@ class SwitchingTest(fixture.WindowFixture):
                                        for i in range(48000)))
             with wave.open(str(tone), 'wb') as output:
                 output.setparams((1, 2, 48000, 0, 'NONE', 'not compressed'))
-                output.writeframes(samples.tobytes() * 40)
+                output.writeframes(samples.tobytes() * 180)
             self.select('a')
             self.start.emit('clicked')
             settle(lambda: len(self.links()) == 2)
