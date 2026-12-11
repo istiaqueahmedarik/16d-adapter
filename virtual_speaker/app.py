@@ -15,6 +15,8 @@ class VirtualSpeakerApplication(Gtk.Application):
         self.window = None
         self.audio = None
         self.selected_serial = None
+        self.selected_identity = None
+        self.failed = False
         self.running = False
         self.devices = []
         self.timer = None
@@ -25,6 +27,8 @@ class VirtualSpeakerApplication(Gtk.Application):
             return
         self.devices = []
         self.selected_serial = None
+        self.selected_identity = None
+        self.failed = False
         self.running = False
         self.window = Gtk.ApplicationWindow(application=self, title='16d Virtual Speaker')
         self.window.set_default_size(410, 250)
@@ -73,11 +77,13 @@ class VirtualSpeakerApplication(Gtk.Application):
             serials = {props(o)['object.serial'] for o in devices}
             disconnected = self.selected_serial is not None and (
                 self.selected_serial not in serials
+                or self.audio.identity(graph, self.selected_serial) != self.selected_identity
                 or (self.running and not self.audio.forwarding_to(graph, self.selected_serial)))
             if disconnected:
                 self.audio.stop()
                 self.running = False
                 self.selected_serial = None
+                self.selected_identity = None
                 self.selector.handler_block_by_func(self.on_select)
                 self.selector.set_selected(0)
                 self.selector.handler_unblock_by_func(self.on_select)
@@ -97,65 +103,50 @@ class VirtualSpeakerApplication(Gtk.Application):
                 self.status.set_label('Forwarding to selected output device')
             elif self.selected_serial is not None:
                 self.status.set_label('Stopped — virtual speaker remains available')
-            elif not self.status.get_label().startswith('Output disconnected'):
-                self.status.set_label('Select an output device' if devices else 'No physical output devices available')
+            elif not self.failed and not self.status.get_label().startswith('Output disconnected'):
+                self.status.set_label('Select an output device (shared ALSA routes unsupported)' if devices else 'No safe output available. Shared ALSA routes are unsupported.')
         except (AudioError, OSError, subprocess.SubprocessError) as exc:
-            # If control is lost, fail silent rather than leave hidden forwarding.
-            if self.audio:
-                self.audio.close()
-            self.running = False
-            self.start_button.set_sensitive(False)
-            self.stop_button.set_sensitive(False)
-            self.status.set_label(str(exc))
-            self.selector.set_sensitive(False)
-            self.timer = None
-            return GLib.SOURCE_REMOVE
+            self.revoke_selection(exc)
         return GLib.SOURCE_CONTINUE
 
     def on_select(self, selector, _param):
         try:
             was_running = self.running
+            self.failed = False
             self.audio.stop()
             self.running = False
             index = selector.get_selected()
             self.selected_serial = props(self.devices[index - 1])['object.serial'] if 0 < index <= len(self.devices) else None
+            self.selected_identity = self.audio.identity(snapshot(), self.selected_serial) if self.selected_serial is not None else None
             if was_running and self.selected_serial is not None:
-                self.audio.start(self.selected_serial)
+                self.audio.start(self.selected_serial, self.selected_identity)
                 self.running = True
             self.refresh()
         except (AudioError, OSError, subprocess.SubprocessError) as exc:
             self.revoke_selection(exc)
 
     def revoke_selection(self, exc):
-        try:
-            self.audio.stop()
-        except (AudioError, OSError, subprocess.SubprocessError):
-            # If owned links cannot be removed, removing the speaker is the
-            # fail-silent boundary rather than claiming forwarding stopped.
-            if self.timer:
-                GLib.source_remove(self.timer)
-                self.timer = None
-            self.audio.close()
-            self.selector.set_sensitive(False)
-            self.start_button.set_sensitive(False)
-            self.stop_button.set_sensitive(False)
-            self.running = False
-            self.selected_serial = None
-            self.status.set_label(str(exc))
-            return
+        # Forwarding leases can be revoked without pw-dump or pw-link commands.
+        # The independent sink stays alive so desktop playback cannot fall back.
+        self.audio.stop()
         self.running = False
         self.selected_serial = None
+        self.selected_identity = None
+        self.failed = True
         self.selector.handler_block_by_func(self.on_select)
         self.selector.set_selected(0)
         self.selector.handler_unblock_by_func(self.on_select)
-        self.refresh()
-        self.status.set_label(str(exc))
+        self.start_button.set_sensitive(False)
+        self.stop_button.set_sensitive(False)
+        self.status.set_label(str(exc) + ' Forwarding disabled; select an output to recover.')
 
     def on_start(self, _button):
         try:
             if self.selected_serial is None:
                 return
-            self.audio.start(self.selected_serial)
+            if self.audio.identity(snapshot(), self.selected_serial) != self.selected_identity:
+                raise AudioError('Output route or profile changed. Select an output again.')
+            self.audio.start(self.selected_serial, self.selected_identity)
             self.running = True
             self.refresh()
         except (AudioError, OSError, subprocess.SubprocessError) as exc:
