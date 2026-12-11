@@ -1,0 +1,30 @@
+# 16d Virtual Speaker
+
+A small Ubuntu desktop window that exposes **16d Virtual Speaker** as an audio output and forwards it to one selected physical output. Python controls the graph; audio stays in native PipeWire. This version supports stereo front-left/front-right output devices.
+
+## Run
+
+Requires an active desktop PipeWire/WirePlumber session, `pw-loopback`, `pw-link`, `pw-dump`, and the system Python bindings for GTK 4 (`python3-gi`, `gir1.2-gtk-4.0`). There are no pip dependencies or automatic startup changes.
+
+```sh
+./run.sh
+```
+
+1. In Ubuntu **Settings → Sound → Output**, manually select **16d Virtual Speaker**. Launching the tool does not change the default output.
+2. In the tool, select your output device and press **Start**.
+3. **Stop** silences forwarding and keeps the virtual speaker available. **Start** resumes the selected destination.
+4. Closing the window quits and removes the virtual speaker. Ubuntu then controls application routing.
+
+Use application and Ubuntu volume controls as usual. Selecting another device stops forwarding; press Start after selecting it. A removed selected output requires explicit selection again, including after reconnecting. This tool does not fall back to the default output while running.
+
+The native sink and forwarding node are named `16d.virtual-speaker` and `16d.virtual-speaker.forward`. The application owns their lifetime; no persistent PipeWire configuration is installed. A second normal launch presents the existing window through the desktop session bus.
+
+## Verification
+
+```sh
+/usr/bin/python3 -m unittest discover -s tests -v
+```
+
+Tests use the real GTK window controls and observe the live PipeWire graph. Run with no other 16d instance open, in an active graphical desktop session with at least one stereo physical output. The tests select and briefly link hardware, inject no sound, never change the default output, and remove only the tool's audio objects. They check lifecycle, Stop preserving the sink identity, Start/restart and exclusive forwarding topology. These observations establish graph behavior, not physical audibility, sound quality, volume response, or latency.
+
+**The ≤1 ms measured added-latency target is unverified.** Native loopback can incur graph scheduling overhead; there is no claim of zero delay. A configured buffer or graph latency is not a measurement of added audible delay. Paired direct-versus-virtual physical measurements with a common timing reference, repeated trials and uncertainty remain necessary. See [the specification](docs/spec.md).
