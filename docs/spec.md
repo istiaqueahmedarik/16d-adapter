@@ -1,5 +1,7 @@
 # Ubuntu virtual speaker with minimal added latency
 
+The original Bypass requirements below are extended by the [playback effects specification](effects-design.md). That specification supersedes the no-effects restriction for 16D and defines its separate latency and listening acceptance. The listener has confirmed shared understanding and authorized the next version; implementation and acceptance are not yet complete.
+
 ## Problem Statement
 
 The user wants applications to play through a selectable virtual speaker that forwards unchanged audio to a chosen physical output device. The routing must add virtually no delay: the agreed acceptance target is at most 1 ms of measured added latency compared with direct playback through the same output device, while maintaining stable playback. Feasibility has not yet been demonstrated.

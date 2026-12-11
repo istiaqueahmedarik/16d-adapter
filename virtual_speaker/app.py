@@ -43,6 +43,34 @@ class VirtualSpeakerApplication(Gtk.Application):
         self.selector = Gtk.DropDown.new_from_strings(['Select an output device…'])
         self.selector.connect('notify::selected', self.on_select)
         box.append(self.selector)
+        box.append(Gtk.Label(label='Playback effect', xalign=0))
+        self.effect_selector = Gtk.DropDown.new_from_strings(['Bypass', '16D'])
+        self.effect_selector.connect('notify::selected', self.on_effect)
+        box.append(self.effect_selector)
+        box.append(Gtk.Label(label='16D is designed for stereo headphones or earbuds.', xalign=0, wrap=True))
+        for name, label, lower, upper, step, initial in (
+                ('orbit-period', 'Orbit period (seconds)', 3, 30, .5, 12),
+                ('orbit-intensity', 'Intensity (%) — height and distance', 0, 100, 1, 60)):
+            box.append(Gtk.Label(label=label, xalign=0))
+            scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lower, upper, step)
+            scale.set_name(name)
+            scale.set_digits(1 if name == 'orbit-period' else 0)
+            scale.set_draw_value(True)
+            scale.set_value(initial)
+            scale.connect('value-changed', self.on_orbit)
+            box.append(scale)
+        self.direction_selector = Gtk.DropDown.new_from_strings(['Clockwise', 'Counterclockwise'])
+        self.direction_selector.connect('notify::selected', self.on_direction)
+        box.append(Gtk.Label(label='Orbit direction (viewed from above)', xalign=0))
+        box.append(self.direction_selector)
+        box.append(Gtk.Label(label='Room amount (0–1)', xalign=0))
+        self.room_amount = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, .01)
+        self.room_amount.set_name('room-amount')
+        self.room_amount.set_digits(2)
+        self.room_amount.set_draw_value(True)
+        self.room_amount.set_value(.2)
+        self.room_amount.connect('value-changed', self.on_room_amount)
+        box.append(self.room_amount)
         row = Gtk.Box(spacing=10)
         self.start_button = Gtk.Button(label='Start')
         self.start_button.set_sensitive(False)
@@ -73,6 +101,8 @@ class VirtualSpeakerApplication(Gtk.Application):
             graph = snapshot()
             if self.audio.process.poll() is not None:
                 raise AudioError('Virtual speaker stopped. Close and reopen the tool.')
+            if self.running and (self.audio.processor is None or self.audio.processor.poll() is not None):
+                raise AudioError('Playback processor failed.')
             devices = self.audio.devices(graph)
             serials = {props(o)['object.serial'] for o in devices}
             disconnected = self.selected_serial is not None and (
@@ -109,9 +139,46 @@ class VirtualSpeakerApplication(Gtk.Application):
             self.revoke_selection(exc)
         return GLib.SOURCE_CONTINUE
 
+    def on_effect(self, selector, _param):
+        try:
+            if self.audio:
+                self.audio.set_effect(selector.get_selected())
+        except (AudioError, OSError, subprocess.SubprocessError) as exc:
+            self.revoke_selection(exc)
+
+    def on_orbit(self, scale):
+        try:
+            if self.audio:
+                if scale.get_name() == 'orbit-period':
+                    self.audio.set_orbit(period=scale.get_value())
+                else:
+                    self.audio.set_orbit(intensity=scale.get_value() / 100)
+        except (AudioError, OSError, subprocess.SubprocessError) as exc:
+            self.revoke_selection(exc)
+
+    def on_direction(self, selector, _param):
+        try:
+            if self.audio:
+                self.audio.set_orbit(direction=-1 if selector.get_selected() == 0 else 1)
+        except (AudioError, OSError, subprocess.SubprocessError) as exc:
+            self.revoke_selection(exc)
+
+    def on_room_amount(self, scale):
+        try:
+            if self.audio:
+                self.audio.set_room_amount(scale.get_value())
+        except (AudioError, OSError, subprocess.SubprocessError) as exc:
+            self.revoke_selection(exc)
+
     def on_select(self, selector, _param):
         try:
-            was_running = self.running
+            # A selection can arrive before the periodic health check observes
+            # a fault. Only a demonstrably healthy running path may switch live;
+            # every failed/stopped path still requires the listener's Start.
+            graph = snapshot()
+            was_running = (self.running and self.selected_serial is not None
+                           and self.audio.identity(graph, self.selected_serial) == self.selected_identity
+                           and self.audio.forwarding_to(graph, self.selected_serial))
             self.failed = False
             self.audio.stop()
             self.running = False
