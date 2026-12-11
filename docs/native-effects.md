@@ -270,3 +270,32 @@ headphone music/voice listening, physical delay, and sustained load/glitch accep
 remain separate pending checks. Null-output removal and server Props are automated
 boundary evidence, not physical-device or UI acceptance. Unsupported rates and live
 rate changes still fail silent; final rate/timing evidence is reported separately.
+
+The final 50 ms ramp binary was additionally checked in a private PipeWire daemon
+with no physical-device module. Live 44.1→48 kHz and 48→44.1 kHz changes were
+confirmed by observed driver rates in `pw-top`; both made the native processor exit
+1 with its explicit rate-change guard and left the final second of the continued
+F32 stereo monitor capture finite and exactly zero. Pre-change output was nonzero.
+These software trials do not establish a sample-exact time from the metadata
+request to silence. GTK latching/explicit recovery is covered separately by the
+integrated process-fault checks. Session evidence and reproduction scripts are in
+`/tmp/16d-implementation-20261211/final-runtime/summary.md` and
+`rate-change-results.json`; the desktop graph/rate/defaults were not changed.
+
+Final regression record for this slice: the complete repository run executed 31
+tests in 392.0 s. Thirty passed; the four-channel-removal test completed its fault
+assertions but its teardown failed the desktop-default preservation assertion.
+During that test the configured default stayed on one Bluetooth node while the
+active default changed to HDMI; a subsequent graph snapshot showed that original
+Bluetooth node absent and another Bluetooth node present. A focused rerun again
+completed the channel-fault assertions, but teardown saw the configured Bluetooth
+default change between those two nodes. No app/test default-setting operation was
+performed and no settings were restored or changed to hide these failures. Both
+failed runs are retained (`transitions-regression.log`, `channel-rerun.log`, and
+`post-regression-graph.json` in the session evidence directory). This is not an
+all-green full-suite claim. The same four-channel test had passed in the initial
+focused transition run under stable defaults. The later strengthened active-control
+EOF/missing-HRTF check passed separately in 13.3 s (`live-eof.log`). The normal
+quit/window checks passed in the full run; no owned test nodes remained afterward.
+The 16D lifecycle captured full-volume RMS 436.7, quarter-volume RMS 7.1, and
+stopped/unselected RMS below one PCM unit over its 36.8 s source-active exercise.

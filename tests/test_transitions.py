@@ -151,15 +151,19 @@ class TransitionTest(WindowFixture):
         # Real native child with an EOF control stream. This changes only the OS
         # process boundary, without emulating any application/DSP collaborator.
         launch = subprocess.Popen
-        def eof_control(command, *args, **kwargs):
+        control_pipes = []
+        def capture_control_pipe(command, *args, **kwargs):
+            child = launch(command, *args, **kwargs)
             if isinstance(command, list) and str(command[0]).endswith('/16d-processor'):
-                child = launch(command, *args, **kwargs)
-                child.stdin.close()
-                return child
-            return launch(command, *args, **kwargs)
-        with patch('subprocess.Popen', side_effect=eof_control):
+                control_pipes.append(child.stdin)
+            return child
+        with patch('subprocess.Popen', side_effect=capture_control_pipe):
             self.start.emit('clicked')
-            settle(lambda: not self.stop.get_sensitive() and not self.start.get_sensitive())
+            settle(lambda: self.stop.get_sensitive())
+        # The processor is forwarding before the real OS control pipe reaches EOF.
+        self.assertEqual(len(control_pipes), 1)
+        control_pipes[0].close()
+        settle(lambda: not self.stop.get_sensitive() and not self.start.get_sensitive())
         self.assert_failed_until_explicit_restart()
         self.assertEqual(self.effect_selector().get_selected(), 1)
 
