@@ -37,8 +37,10 @@ time cues. Kernels interpolate continuously between those points (updated every
 32 samples). The callback performs bounded FIR convolution on preallocated history;
 there are no allocations, SOFA lookups, file I/O, or locks in it. Input/output must
 be finite. Other graph rates and live graph rate changes fail silent instead of using wrong-rate coefficients or mixing sample histories.
-Mode changes in this slice update the native mode immediately; the later transition
-ticket adds dry/wet smoothing and further fault/transition checks.
+Live mode changes use a reversible 50 ms dry/wet ramp; the native processor and
+its four links stay in place. Settled Bypass remains an exact corresponding-channel
+copy. The renderer continues through fade-out, then bypasses FIR work after the
+wet contribution reaches zero. Room history receives zeros while fully bypassed.
 
 ## Build and runtime prerequisites
 
@@ -141,7 +143,7 @@ intensity kernels every 32 samples. Control publication uses lock-free integer
 atomics, asserted at compile time; 50 ms exponential smoothing adjusts intensity
 and angular velocity without resetting phase. No HRTF loading, allocation, locks
 or I/O occurs in the callback. Unsupported rates and live rate changes still fail
-silent. Complete mode-transition/recovery acceptance belongs to ticket #11.
+silent. Mode transitions and recovery checks are described below.
 
 `tests/test_orbit_controls.py` operates real GTK controls and captures only owned
 native null-output monitors. Its source has independent 440/3000 Hz left and
@@ -202,3 +204,58 @@ checks adjustable reflections rather than a calibrated wet/dry ratio. These are
 live software-monitor signal checks, not physical latency or subjective listening
 acceptance. Original signal artifacts and red/green logs are in
 `/tmp/16d-implementation-20261211` for the implementation session.
+
+## Transitions and explicit recovery (#11)
+
+Effect changes ramp the dry/wet coefficient linearly over 50 ms, including reversal
+partway through a transition. Orbit velocity/intensity retain their 50 ms parameter
+smoothing and phase continuity; Room retains its 20 ms smoothing. No data loading,
+allocation, locks or I/O was added to the native callback. The startup mode can be
+prepared while stopped. Stop, failure and output switching revoke the old route
+before another processor/path can be created, so those actions prioritize silence
+and exclusivity; they do not promise an uninterrupted output-device crossfade.
+
+Route health checks require both channels on both edges, the original processor
+serial, a live processor and link lease, the owning client's process identity, and
+the original four link serials. Identical endpoint links created by another client
+are not accepted as owned forwarding. Output identity/profile/availability guards
+remain in force. Selecting another output before a periodic health poll observes
+a processor fault also requires explicit Start; selecting an output cannot silently
+restart a failed path. Processing failure preserves the virtual speaker, invalidates
+selection and latches a visible error. Time, effect/parameter edits, reconnecting a
+node, or activating disabled Start cannot recover it. Recovery requires explicit
+available output selection and Start. No automatic effect or output fallback exists.
+
+`tests/test_transitions.py` operates GTK controls and captures isolated null-output
+monitors. A 48 kHz constant asymmetric stereo source (+6000 left / -3500 right PCM)
+exposes abrupt switching independently of tone zero-crossings. A five-second capture
+includes three mode switches plus period/intensity/Room/direction changes. Ignoring
+the first 250 ms of recording startup, the initial abrupt implementation produced a
+6012 PCM adjacent-sample step; the 50 ms ramp produced a maximum step of 3 PCM in
+the first green run, below the 30 PCM regression limit. The capture varies by more
+than 1000 PCM, stays below 10000 PCM, and the unselected output remains exactly
+silent at the tested capture resolution. This bounds discontinuities for this input
+and these changes; it does not certify inaudible transitions for arbitrary music,
+loads or hardware. A ramp may briefly attenuate correlated/opposite-polarity dry and
+spatial responses. Headphone transition-quality approval remains pending.
+
+Additional native-graph checks remove each of the four channel links independently,
+replace an owned link with an externally owned identical route, inject a missing
+HRTF startup failure, close the real native child's control pipe to cause EOF, and
+kill the processor immediately before output selection. Fault errors must remain
+visible across subsequent health polls and require explicit recovery. The existing
+live software signal lifecycle is also repeated in 16D with Room, including three
+Stop/Start/output-switch cycles, volume/mute, null-output removal/reconnection,
+stopped/unselected silence and default metadata preservation. Normal fixture close
+removes the virtual speaker and its owned processor/links. Synthetic sources are
+terminated before app close and use explicit owned targets with fallback/reconnect
+disabled. Existing application streams and desktop defaults are preserved.
+
+Run suites serialized with `flock /tmp/16d-audio-test.lock`. Implementation-session
+red/green logs and transition waveform are under
+`/tmp/16d-implementation-20261211`; these temporary artifacts are not packaged.
+Physical unplug/profile behavior, both Ubuntu/application volume UIs, representative
+headphone music/voice listening, physical delay, and sustained load/glitch acceptance
+remain separate pending checks. Null-output removal and server Props are automated
+boundary evidence, not physical-device or UI acceptance. Unsupported rates and live
+rate changes still fail silent; final rate/timing evidence is reported separately.

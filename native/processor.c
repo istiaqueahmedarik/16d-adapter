@@ -34,6 +34,7 @@ struct renderer {
     atomic_int mode, fault;
     atomic_int period_ms, intensity_milli, direction;
     double intensity, velocity;
+    float wet;
     _Atomic float room_amount;
     struct room room;
     char control[128];
@@ -115,7 +116,7 @@ static void process(void *userdata, struct spa_io_position *position) {
     /* One interpolated FIR per source/ear per small subblock, no allocations/locks/I/O. */
     float coefficients[2][2][TAPS];
     for (unsigned frame = 0; frame < count; frame++) {
-        if (frame % 32 == 0 && mode) {
+        if (frame % 32 == 0 && (mode || r->wet > 0)) {
             double step = r->phase * STEPS;
             double strength = r->intensity * (LEVELS - 1);
             unsigned level = (unsigned)strength;
@@ -139,7 +140,7 @@ static void process(void *userdata, struct spa_io_position *position) {
         r->cursor = (r->cursor + HISTORY - 1) % HISTORY;
         for (unsigned c = 0; c < 2; c++) r->history[c][r->cursor] = r->history[c][r->cursor + HISTORY] = isfinite(dry[c]) ? dry[c] : 0;
         float result[2] = {dry[0], dry[1]};
-        if (mode) {
+        if (mode || r->wet > 0) {
             float distance = 1 - .2f * r->intensity * (1 - cos(2 * M_PI * r->phase));
             for (unsigned ear = 0; ear < 2; ear++) {
                 float value = 0;
@@ -153,9 +154,14 @@ static void process(void *userdata, struct spa_io_position *position) {
                 result[ear] = .32f * distance * (distance * value + (1 - distance) * r->air[ear]);
             }
         }
-        float reflected[2] = {mode ? result[0] : 0, mode ? result[1] : 0};
+        float reflected[2] = {(mode || r->wet > 0) ? result[0] : 0, (mode || r->wet > 0) ? result[1] : 0};
         room_process(&r->room, reflected, rate, room_amount);
-        if (mode) { result[0] = reflected[0]; result[1] = reflected[1]; }
+        /* Linear 50 ms dry/wet ramp, reversible without resetting DSP history.
+         * Pure Bypass is an exact corresponding-channel copy once settled. */
+        float increment = 1.0f / (.05f * rate);
+        r->wet = mode ? fminf(1, r->wet + increment) : fmaxf(0, r->wet - increment);
+        for (unsigned c = 0; c < 2; c++)
+            result[c] = dry[c] + r->wet * (reflected[c] - dry[c]);
         for (unsigned c = 0; c < 2; c++) {
             if (!isfinite(result[c])) atomic_store(&r->fault, 1);
             output[c][frame] = atomic_load(&r->fault) ? 0 : result[c];
@@ -221,6 +227,7 @@ int main(int argc, char **argv) {
     if (!r) return 1;
     atomic_init(&r->mode, atoi(argv[2])); atomic_init(&r->fault, 0);
     atomic_init(&r->period_ms, 12000); atomic_init(&r->intensity_milli, 600); atomic_init(&r->direction, -1);
+    r->wet = atoi(argv[2]);
     r->intensity = .6; r->velocity = -1.0 / 12;
     atomic_init(&r->room_amount, .2f);
     prctl(PR_SET_PDEATHSIG, SIGTERM);
