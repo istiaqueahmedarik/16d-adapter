@@ -48,6 +48,14 @@ class VirtualSpeakerApplication(Gtk.Application):
         self.effect_selector.connect('notify::selected', self.on_effect)
         box.append(self.effect_selector)
         box.append(Gtk.Label(label='16D is designed for stereo headphones or earbuds.', xalign=0, wrap=True))
+        box.append(Gtk.Label(label='Room amount (0–1)', xalign=0))
+        self.room_amount = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, .01)
+        self.room_amount.set_name('room-amount')
+        self.room_amount.set_digits(2)
+        self.room_amount.set_draw_value(True)
+        self.room_amount.set_value(.2)
+        self.room_amount.connect('value-changed', self.on_room_amount)
+        box.append(self.room_amount)
         row = Gtk.Box(spacing=10)
         self.start_button = Gtk.Button(label='Start')
         self.start_button.set_sensitive(False)
@@ -120,6 +128,13 @@ class VirtualSpeakerApplication(Gtk.Application):
         try:
             if self.audio:
                 self.audio.set_effect(selector.get_selected())
+        except (AudioError, OSError, subprocess.SubprocessError) as exc:
+            self.revoke_selection(exc)
+
+    def on_room_amount(self, scale):
+        try:
+            if self.audio:
+                self.audio.set_room_amount(scale.get_value())
         except (AudioError, OSError, subprocess.SubprocessError) as exc:
             self.revoke_selection(exc)
 

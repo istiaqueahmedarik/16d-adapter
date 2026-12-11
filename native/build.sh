@@ -13,8 +13,8 @@ mkdir -p build
 if [ -n "${SIXTEEND_DEV_ROOT:-}" ]; then
     cc -std=gnu11 -O3 -Wall -Wextra -Werror -I"$SIXTEEND_DEV_ROOT/usr/include/pipewire-0.3" \
        -I"$SIXTEEND_DEV_ROOT/usr/include/spa-0.2" -I"$SIXTEEND_DEV_ROOT/usr/include" \
-       processor.c -o build/16d-processor -l:libpipewire-0.3.so.0 -l:libmysofa.so.1 -lm
+       processor.c room.c -o build/16d-processor -l:libpipewire-0.3.so.0 -l:libmysofa.so.1 -lm
 else
     cc -std=gnu11 -O3 -Wall -Wextra -Werror $(pkg-config --cflags libpipewire-0.3 libmysofa) \
-       processor.c -o build/16d-processor $(pkg-config --libs libpipewire-0.3 libmysofa) -lm
+       processor.c room.c -o build/16d-processor $(pkg-config --libs libpipewire-0.3 libmysofa) -lm
 fi
