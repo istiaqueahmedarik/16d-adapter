@@ -20,7 +20,7 @@
 
 ## Status
 
-Requirements interview complete; awaiting the user's confirmation of the consolidated design before implementation.
+The native PipeWire routing and GTK window are implemented. Automated window, native-graph and isolated software-signal checks are recorded in [integrated verification](integrated-verification.md). Physical listening, hardware disconnect/reconnect and calibrated paired latency acceptance remain incomplete; the ≤1 ms target remains unverified.
 
 ## Validation requirements
 

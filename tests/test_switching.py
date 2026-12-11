@@ -3,7 +3,13 @@
 The null outputs refer to an existing audio device only for discovery. Their
 support.null-audio-sink ports do not feed that device or any physical output.
 """
+import array
+import math
+import pathlib
 import subprocess
+import tempfile
+import time
+import wave
 import unittest
 
 import test_window as fixture
@@ -158,3 +164,99 @@ class SwitchingTest(fixture.WindowTest):
         self.assertEqual(self.links(), [])
         self.start.emit('clicked')
         settle(lambda: len(self.links()) == 2)
+
+    def test_live_signal_obeys_repeated_stop_switch_and_volume(self):
+        """Software monitor evidence only: no signal reaches physical ports."""
+        with tempfile.TemporaryDirectory(prefix='16d-signal-') as temporary:
+            root = pathlib.Path(temporary)
+            tone = root / 'tone.wav'
+            samples = array.array('h', (int(3000 * math.sin(2 * math.pi * 440 * i / 48000))
+                                       for i in range(48000)))
+            with wave.open(str(tone), 'wb') as output:
+                output.setparams((1, 2, 48000, 0, 'NONE', 'not compressed'))
+                output.writeframes(samples.tobytes() * 40)
+            self.select('a')
+            self.start.emit('clicked')
+            settle(lambda: len(self.links()) == 2)
+            self.assertEqual({link['info']['input-node-id'] for link in self.links()},
+                             {self.output('a')['id']})
+            # Target by serial and forbid reconnect/fallback. Kill source before
+            # window cleanup so session-manager post-quit routing is never tested.
+            serial = properties(speaker_nodes()[0])['object.serial']
+            started = time.monotonic()
+            player = subprocess.Popen(['pw-play', '--target', str(serial),
+                                       '--properties', 'node.dont-fallback=true node.dont-reconnect=true',
+                                       str(tone)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            try:
+                def level(suffix):
+                    path = root / 'recording.wav'
+                    target = properties(self.output(suffix))['object.serial']
+                    recorder = subprocess.Popen([
+                        'pw-record', '--target', str(target), '--properties',
+                        'stream.capture.sink=true node.dont-fallback=true node.dont-reconnect=true',
+                        '--rate', '48000', '--channels', '2', '--format', 's16',
+                        '--sample-count', '24000', str(path)],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                    try:
+                        settle(lambda: recorder.poll() is not None)
+                        # Installed pw-cat exits 1 on reaching --sample-count;
+                        # validate the full WAV below, rather than infer success.
+                        self.assertIn(recorder.returncode, (0, 1), recorder.stderr.read().decode())
+                    finally:
+                        if recorder.poll() is None:
+                            recorder.terminate()
+                        recorder.communicate(timeout=3)
+                    with wave.open(str(path), 'rb') as captured:
+                        self.assertEqual(captured.getparams()[:3], (2, 2, 48000))
+                        self.assertEqual(captured.getnframes(), 24000)
+                        values = array.array('h', captured.readframes(captured.getnframes()))
+                    # Ignore start-up transient; this is signal presence, not delay.
+                    values = values[len(values)//2:]
+                    self.assertGreater(len(values), 1000)
+                    return math.sqrt(sum(v*v for v in values) / len(values))
+
+                full = level('a')
+                self.assertGreater(full, 100)
+                self.assertLess(level('b'), 1)
+                # Native server volume on the owned sink uses the same Props
+                # boundary as desktop volume controls; no hardware volume changes.
+                subprocess.run(['pw-cli', 'set-param', str(speaker_nodes()[0]['id']),
+                                'Props', '{ volume: 0.25 }'], check=True, capture_output=True)
+                quiet = level('a')
+                self.assertLess(quiet, full * 0.5)
+                self.assertGreater(quiet, 1)
+                subprocess.run(['pw-cli', 'set-param', str(speaker_nodes()[0]['id']),
+                                'Props', '{ volume: 1.0 }'], check=True, capture_output=True)
+                for _ in range(3):
+                    self.stop.emit('clicked')
+                    self.assertEqual(self.links(), [])
+                    self.assertLess(level('a'), 1)
+                    self.select('b')
+                    self.assertEqual(self.links(), [])
+                    self.start.emit('clicked')
+                    settle(lambda: len(self.links()) == 2)
+                    self.assertGreater(level('b'), 100)
+                    self.assertLess(level('a'), 1)
+                    self.select('a')
+                    settle(lambda: len(self.links()) == 2)
+                    self.assertGreater(level('a'), 100)
+                    self.assertLess(level('b'), 1)
+                self.remove_output('a')
+                settle(lambda: not self.start.get_sensitive() and not self.stop.get_sensitive())
+                self.assertEqual(self.links(), [])
+                self.assertLess(level('b'), 1)
+                self.create_output('a')
+                self.assertEqual(self.selector.get_selected(), 0)
+                self.assertLess(level('a'), 1)
+                self.select('a')
+                self.start.emit('clicked')
+                settle(lambda: len(self.links()) == 2)
+                self.assertGreater(level('a'), 100)
+                self.assertIsNone(player.poll(), 'Playback must continue through lifecycle checks')
+                print(f'\nSoftware monitor: full RMS={full:.1f}; quarter volume RMS={quiet:.1f}; '
+                      f'3 stop/start/switch cycles plus removal/recovery; source duration={time.monotonic()-started:.1f}s; '
+                      'unselected/stopped RMS<1 PCM unit')
+            finally:
+                if player.poll() is None:
+                    player.terminate()
+                player.communicate(timeout=3)
