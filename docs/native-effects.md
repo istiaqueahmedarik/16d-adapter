@@ -205,6 +205,17 @@ live software-monitor signal checks, not physical latency or subjective listenin
 acceptance. Original signal artifacts and red/green logs are in
 `/tmp/16d-implementation-20261211` for the implementation session.
 
+Orbit verification on 2026-12-11: both orbit tests passed in 149.6 s on live 48 kHz
+software monitors. Measured spectral-trajectory repeat error was below 1.8e-12
+(normalized squared error) at the requested 3/12/30-second periods, while the
+half-orbit mismatch was .77–.90. Reversing the captured trajectory matched direction
+reversal with error .0046 versus .0902 for retaining the same direction. Minimum,
+60%, and maximum intensity trajectories differed and retained both source tone
+signatures; the maximum captured sample was 6024/32768 at the documented source
+level. After merging Room, its complete signal test passed in 21.4 s, and orbit
+GTK/graph, complete-route/Stop, and crash/restart checks passed in 15.4 s. These
+are automated software-monitor results; listening approval remains pending.
+
 ## Transitions and explicit recovery (#11)
 
 Effect changes ramp the dry/wet coefficient linearly over 50 ms, including reversal
