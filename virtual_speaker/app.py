@@ -172,7 +172,13 @@ class VirtualSpeakerApplication(Gtk.Application):
 
     def on_select(self, selector, _param):
         try:
-            was_running = self.running
+            # A selection can arrive before the periodic health check observes
+            # a fault. Only a demonstrably healthy running path may switch live;
+            # every failed/stopped path still requires the listener's Start.
+            graph = snapshot()
+            was_running = (self.running and self.selected_serial is not None
+                           and self.audio.identity(graph, self.selected_serial) == self.selected_identity
+                           and self.audio.forwarding_to(graph, self.selected_serial))
             self.failed = False
             self.audio.stop()
             self.running = False

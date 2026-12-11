@@ -29,6 +29,7 @@ class Audio:
     def __init__(self):
         self.process = None
         self.links = []
+        self.link_serials = None
         self.processor = None
         self.processor_name = None
         self.processor_serial = None
@@ -128,12 +129,21 @@ class Audio:
                        if props(o).get('object.serial') == serial), None)
         if (source is None or target is None or processor is None
                 or props(processor).get('object.serial') != self.processor_serial
-                or self.processor is None or self.processor.poll() is not None):
+                or self.processor is None or self.processor.poll() is not None
+                or not self.links or any(p.poll() is not None for p in self.links)):
             return False
         # Exact channel endpoints on both edges; extra parallel/direct routes fail.
         owned = {source['id'], processor['id']}
-        links = [o['info'] for o in graph if o['type'].endswith(':Link')
+        link_objects = [o for o in graph if o['type'].endswith(':Link')
                  and o.get('info', {}).get('output-node-id') in owned]
+        serials = {props(o).get('object.serial') for o in link_objects}
+        if self.link_serials is not None and serials != self.link_serials:
+            return False
+        owners = {o['id'] for o in graph if o['type'].endswith(':Client')
+                  and str(props(o).get('application.process.id')) in {str(p.pid) for p in self.links}}
+        if not owners or any(props(o).get('client.id') not in owners for o in link_objects):
+            return False
+        links = [o['info'] for o in link_objects]
         expected = set()
         for first, second in ((source, processor), (processor, target)):
             outputs, inputs = self.ports(graph, first, 'out'), self.ports(graph, second, 'in')
@@ -210,6 +220,7 @@ class Audio:
         for process in self.links:
             process.stdin.close()
         self.links.clear()
+        self.link_serials = None
         if self.processor is not None:
             self.terminate(self.processor)
             self.processor.stdin.close()
@@ -272,6 +283,9 @@ class Audio:
                 if identity is not None and self.identity(current, serial) != identity:
                     raise AudioError('Output route or profile changed. Select an output again.')
                 if self.forwarding_to(current, serial):
+                    owned = {source['id'], processor['id']}
+                    self.link_serials = {props(o).get('object.serial') for o in current
+                        if o['type'].endswith(':Link') and o['info']['output-node-id'] in owned}
                     return
                 time.sleep(.02)
             raise AudioError('Output disconnected. Select an output device again.')
