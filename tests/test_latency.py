@@ -85,3 +85,36 @@ class LatencyAnalyzerTest(unittest.TestCase):
                                'pairs': [{'direct': 'direct.wav', 'virtual': 'direct.wav'}]})
         self.assertEqual(result.returncode, 2)
         self.assertIn('finite nonnegative', result.stderr)
+
+    def test_16d_reports_first_calibrated_arrival_not_stronger_late_reflection(self):
+        self.recording('direct.wav', 480)
+        # First response is 10.5 ms; a stronger reflection arrives 4 ms later.
+        samples = [(10000 if 48 <= i < 56 else 0,
+                    1000 if 552 <= i < 560 else 10000 if 744 <= i < 752 else 0)
+                   for i in range(1200)]
+        with wave.open(str(self.directory / 'effect.wav'), 'wb') as output:
+            output.setparams((2, 2, 48000, 0, 'NONE', 'not compressed'))
+            output.writeframes(b''.join(struct.pack('<hh', *frame) for frame in samples))
+        result = self.analyze({'evidence_kind': 'synthetic', 'playback_effect': '16d',
+            'onset_threshold_pcm': 500, 'onset_calibration': 'synthetic quiet floor 0; first arrival 1000',
+            'systematic_uncertainty_ms': .1,
+            'pairs': [{'direct': 'direct.wav', 'virtual': 'effect.wav'}] * 3})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report['pairs'][0]['virtual_recording']['response_frame'], 552)
+        self.assertEqual(report['summary']['added_mean_ms'], .5)
+        self.assertEqual(report['playback_effect'], '16d')
+        self.assertEqual(report['summary']['target_ms'], None)
+        self.assertEqual(report['summary']['observed_target_comparison'], 'not_applicable')
+        self.assertEqual(report['physical_target_status'], 'unverified')
+
+    def test_16d_refuses_unqualified_peak_timing_or_missing_calibration_notes(self):
+        self.recording('direct.wav', 480)
+        for metadata in ({}, {'onset_threshold_pcm': 500},
+                         {'onset_threshold_pcm': 0, 'onset_calibration': 'invalid floor'}):
+            with self.subTest(metadata=metadata):
+                result = self.analyze({'playback_effect': '16d', **metadata,
+                    'pairs': [{'direct': 'direct.wav', 'virtual': 'direct.wav'}]})
+                self.assertEqual(result.returncode, 2)
+                self.assertIn('onset', result.stderr)
+                self.assertEqual(result.stdout, '')
