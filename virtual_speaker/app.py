@@ -1,0 +1,160 @@
+"""Small GTK window controlling the native audio graph."""
+import signal
+import subprocess
+
+import gi
+gi.require_version('Gtk', '4.0')
+from gi.repository import Gio, GLib, Gtk
+
+from .audio import Audio, AudioError, props, snapshot
+
+
+class VirtualSpeakerApplication(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id='io.github.sixteend.VirtualSpeaker', flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+        self.window = None
+        self.audio = None
+        self.selected_serial = None
+        self.running = False
+        self.devices = []
+        self.timer = None
+
+    def do_activate(self):
+        if self.window:
+            self.window.present()
+            return
+        self.devices = []
+        self.selected_serial = None
+        self.running = False
+        self.window = Gtk.ApplicationWindow(application=self, title='16d Virtual Speaker')
+        self.window.set_default_size(410, 250)
+        self.window.connect('close-request', self.on_close)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        for setter in (box.set_margin_start, box.set_margin_end, box.set_margin_top, box.set_margin_bottom):
+            setter(22)
+        box.append(Gtk.Label(label='16d Virtual Speaker', xalign=0))
+        instructions = Gtk.Label(label='Choose “16d Virtual Speaker” in Ubuntu Sound settings.\nThen select where you want to listen.', xalign=0, wrap=True)
+        box.append(instructions)
+        box.append(Gtk.Label(label='Output device', xalign=0))
+        self.selector = Gtk.DropDown.new_from_strings(['Select an output device…'])
+        self.selector.connect('notify::selected', self.on_select)
+        box.append(self.selector)
+        row = Gtk.Box(spacing=10)
+        self.start_button = Gtk.Button(label='Start')
+        self.start_button.set_sensitive(False)
+        self.start_button.connect('clicked', self.on_start)
+        self.stop_button = Gtk.Button(label='Stop')
+        self.stop_button.set_sensitive(False)
+        self.stop_button.connect('clicked', self.on_stop)
+        row.append(self.start_button)
+        row.append(self.stop_button)
+        box.append(row)
+        self.status = Gtk.Label(label='Creating virtual speaker…', xalign=0, wrap=True)
+        box.append(self.status)
+        self.window.set_child(box)
+        self.window.present()
+        try:
+            self.audio = Audio()
+            self.audio.open()
+            self.refresh()
+            self.timer = GLib.timeout_add(500, self.refresh)
+        except (AudioError, OSError, subprocess.SubprocessError) as exc:
+            if self.audio:
+                self.audio.close()
+                self.audio = None
+            self.status.set_label(str(exc))
+
+    def refresh(self):
+        try:
+            graph = snapshot()
+            if self.audio.process.poll() is not None:
+                raise AudioError('Virtual speaker stopped. Close and reopen the tool.')
+            devices = self.audio.devices(graph)
+            serials = {props(o)['object.serial'] for o in devices}
+            disconnected = self.selected_serial is not None and self.selected_serial not in serials
+            if disconnected:
+                self.audio.stop()
+                self.running = False
+                self.selected_serial = None
+            if [props(o) for o in devices] != [props(o) for o in self.devices]:
+                self.devices = devices
+                self.selector.handler_block_by_func(self.on_select)
+                names = ['Select an output device…'] + [str(props(o).get('node.description', props(o)['node.name'])) for o in devices]
+                self.selector.set_model(Gtk.StringList.new(names))
+                chosen = next((i + 1 for i, o in enumerate(devices) if props(o)['object.serial'] == self.selected_serial), 0)
+                self.selector.set_selected(chosen)
+                self.selector.handler_unblock_by_func(self.on_select)
+            self.start_button.set_sensitive(self.selected_serial is not None and not self.running)
+            self.stop_button.set_sensitive(self.running)
+            if disconnected:
+                self.status.set_label('Output disconnected. Select an output device to resume.')
+            elif self.running:
+                self.status.set_label('Forwarding to selected output device')
+            elif self.selected_serial is not None:
+                self.status.set_label('Stopped — virtual speaker remains available')
+            elif not self.status.get_label().startswith('Output disconnected'):
+                self.status.set_label('Select an output device' if devices else 'No physical output devices available')
+        except (AudioError, OSError, subprocess.SubprocessError) as exc:
+            # If control is lost, fail silent rather than leave hidden forwarding.
+            if self.audio:
+                self.audio.close()
+            self.running = False
+            self.start_button.set_sensitive(False)
+            self.stop_button.set_sensitive(False)
+            self.status.set_label(str(exc))
+            self.selector.set_sensitive(False)
+            self.timer = None
+            return GLib.SOURCE_REMOVE
+        return GLib.SOURCE_CONTINUE
+
+    def on_select(self, selector, _param):
+        try:
+            self.audio.stop()
+            self.running = False
+            index = selector.get_selected()
+            self.selected_serial = props(self.devices[index - 1])['object.serial'] if 0 < index <= len(self.devices) else None
+            self.refresh()
+        except (AudioError, OSError, subprocess.SubprocessError) as exc:
+            self.status.set_label(str(exc))
+
+    def on_start(self, _button):
+        try:
+            if self.selected_serial is None:
+                return
+            self.audio.start(self.selected_serial)
+            self.running = True
+            self.refresh()
+        except (AudioError, OSError, subprocess.SubprocessError) as exc:
+            self.status.set_label(str(exc))
+
+    def on_stop(self, _button):
+        try:
+            self.audio.stop()
+            self.running = False
+            self.refresh()
+        except (AudioError, OSError, subprocess.SubprocessError) as exc:
+            self.status.set_label(str(exc))
+
+    def do_shutdown(self):
+        if self.audio:
+            self.audio.close()
+            self.audio = None
+        Gtk.Application.do_shutdown(self)
+
+    def on_close(self, _window):
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = None
+        if self.audio:
+            self.audio.close()
+            self.audio = None
+        self.window = None
+        return False
+
+
+
+def main():
+    app = VirtualSpeakerApplication()
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda: (app.get_active_window().close() if app.get_active_window() else app.quit()) or GLib.SOURCE_REMOVE)
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, lambda: (app.get_active_window().close() if app.get_active_window() else app.quit()) or GLib.SOURCE_REMOVE)
+    return app.run(None)
