@@ -1,5 +1,8 @@
 """Native PipeWire control only. Audio never enters the Python process."""
 import json
+import os
+import pathlib
+import uuid
 import subprocess
 import tempfile
 import time
@@ -26,6 +29,10 @@ class Audio:
     def __init__(self):
         self.process = None
         self.links = []
+        self.processor = None
+        self.processor_name = None
+        self.processor_serial = None
+        self.effect = 0
         self.errors = tempfile.TemporaryFile(mode='w+t')
 
     def open(self):
@@ -114,16 +121,46 @@ class Audio:
 
     def forwarding_to(self, graph, serial):
         source = self.node(graph, SINK_NAME)
+        processor = self.node(graph, self.processor_name)
         target = next((o for o in self.devices(graph)
                        if props(o).get('object.serial') == serial), None)
-        if source is None or target is None:
+        if (source is None or target is None or processor is None
+                or props(processor).get('object.serial') != self.processor_serial
+                or self.processor is None or self.processor.poll() is not None):
             return False
-        sinks = {o['id'] for o in graph if props(o).get('media.class') == 'Audio/Sink'}
+        # Exact channel endpoints on both edges; extra parallel/direct routes fail.
+        owned = {source['id'], processor['id']}
         links = [o['info'] for o in graph if o['type'].endswith(':Link')
-                 and o.get('info', {}).get('output-node-id') == source['id']
-                 and o.get('info', {}).get('input-node-id') in sinks]
-        return (len(links) == 2 and all(link['input-node-id'] == target['id']
-                                      and link.get('state') != 'error' for link in links))
+                 and o.get('info', {}).get('output-node-id') in owned]
+        expected = set()
+        for first, second in ((source, processor), (processor, target)):
+            outputs, inputs = self.ports(graph, first, 'out'), self.ports(graph, second, 'in')
+            for channel in ('FL', 'FR'):
+                if channel not in outputs or channel not in inputs:
+                    return False
+                expected.add((first['id'], outputs[channel]['id'], second['id'], inputs[channel]['id']))
+        actual = {(l['output-node-id'], l['output-port-id'], l['input-node-id'], l['input-port-id'])
+                  for l in links if l.get('state') != 'error'}
+        return len(links) == 4 and actual == expected
+
+    @staticmethod
+    def ports(graph, node, direction):
+        return {props(o).get('audio.channel'): o for o in graph
+                if o['type'].endswith(':Port') and props(o).get('node.id') == node['id']
+                and props(o).get('port.direction') == direction}
+
+    def set_effect(self, effect):
+        if effect not in (0, 1):
+            raise AudioError('Unknown playback effect.')
+        self.effect = effect
+        if self.processor is not None:
+            if self.processor.poll() is not None:
+                raise AudioError('Playback processor failed. Select an output to restart.')
+            try:
+                self.processor.stdin.write('mode ' + str(effect) + '\n')
+                self.processor.stdin.flush()
+            except (OSError, ValueError) as exc:
+                raise AudioError('Playback processor failed. Select an output to restart.') from exc
 
     @staticmethod
     def terminate(process):
@@ -143,6 +180,12 @@ class Audio:
         for process in self.links:
             process.stdin.close()
         self.links.clear()
+        if self.processor is not None:
+            self.terminate(self.processor)
+            self.processor.stdin.close()
+            self.processor = None
+        self.processor_name = None
+        self.processor_serial = None
 
     def start(self, serial, identity=None):
         self.stop()
@@ -151,22 +194,43 @@ class Audio:
         source = self.node(graph, SINK_NAME)
         if target is None or source is None or (identity is not None and self.identity(graph, serial) != identity):
             raise AudioError('Output unavailable. Select an output device again.')
-        def ports(node, direction):
-            return {props(o).get('audio.channel'): o for o in graph
-                    if o['type'].endswith(':Port') and props(o).get('node.id') == node['id']
-                    and props(o).get('port.direction') == direction}
-        outputs, inputs = ports(source, 'out'), ports(target, 'in')
-        if not all(c in outputs and c in inputs for c in ('FL', 'FR')):
-            raise AudioError('This version requires an output with front left and right channels.')
         try:
+            binary = pathlib.Path(__file__).resolve().parent.parent / 'native/build/16d-processor'
+            self.processor_name = '16d.processor.' + uuid.uuid4().hex
+            dataset = os.environ.get('SIXTEEND_HRTF', '/usr/share/libmysofa/MIT_KEMAR_normal_pinna.sofa')
+            self.processor = subprocess.Popen([str(binary), self.processor_name, str(self.effect), dataset],
+                                              stdin=subprocess.PIPE, text=True,
+                                              stdout=subprocess.DEVNULL, stderr=self.errors)
+            deadline = time.monotonic() + 10
+            processor = None
+            while time.monotonic() < deadline:
+                if self.processor.poll() is not None:
+                    raise AudioError('Playback processor failed to load. Check the native build and HRTF dataset.')
+                graph = snapshot()
+                processor = self.node(graph, self.processor_name)
+                if processor and all(c in self.ports(graph, processor, d)
+                                     for c in ('FL', 'FR') for d in ('in', 'out')):
+                    break
+                time.sleep(.02)
+            else:
+                raise AudioError('Playback processor did not become ready.')
+            self.processor_serial = props(processor)['object.serial']
+            source = self.node(graph, SINK_NAME)
+            target = next((o for o in self.devices(graph) if props(o).get('object.serial') == serial), None)
+            if source is None or target is None or (identity is not None and self.identity(graph, serial) != identity):
+                raise AudioError('Output disconnected. Select an output device again.')
             owner = subprocess.Popen(['pw-cli'], stdin=subprocess.PIPE, text=True,
                                      stdout=subprocess.DEVNULL, stderr=self.errors)
             self.links.append(owner)
-            for channel in ('FL', 'FR'):
-                owner.stdin.write('create-link ' + str(source['id']) + ' ' +
-                                  str(props(outputs[channel])['port.id']) + ' ' +
-                                  str(target['id']) + ' ' + str(props(inputs[channel])['port.id']) +
-                                  ' { object.linger = false }\n')
+            for first, second in ((source, processor), (processor, target)):
+                outputs, inputs = self.ports(graph, first, 'out'), self.ports(graph, second, 'in')
+                if not all(c in outputs and c in inputs for c in ('FL', 'FR')):
+                    raise AudioError('This version requires front left and right output channels.')
+                for channel in ('FL', 'FR'):
+                    owner.stdin.write('create-link ' + str(first['id']) + ' ' +
+                                      str(props(outputs[channel])['port.id']) + ' ' +
+                                      str(second['id']) + ' ' + str(props(inputs[channel])['port.id']) +
+                                      ' { object.linger = false }\n')
             owner.stdin.flush()
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline:
@@ -181,7 +245,7 @@ class Audio:
             raise AudioError('Output disconnected. Select an output device again.')
         except (OSError, subprocess.SubprocessError, AudioError) as exc:
             self.stop()
-            raise AudioError('Could not connect the selected output. Select an available output and try again.') from exc
+            raise AudioError(str(exc) if isinstance(exc, AudioError) else 'Could not start playback. Build native/processor and select an available output.') from exc
 
     def close(self):
         self.stop()
