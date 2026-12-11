@@ -21,7 +21,7 @@ cleanup follow that check. This is not a measured physical silence deadline.
 ## Automated window/native graph evidence
 
 Run `/usr/bin/python3 -m unittest discover -s tests -v` in the desktop session.
-The five switching checks operate the actual GTK window controls and inspect the
+The six switching checks operate the actual GTK window controls and inspect the
 live native graph:
 
 - Forwarding selection moves both channels to the new selected output while
@@ -34,6 +34,10 @@ live native graph:
   be selected in the window.
 - Deleting one output channel link clears the remaining link and selection even
   when the output node still exists; explicit selection and Start recover.
+- A real `pw-play` tone routed only to disposable null outputs is measured through
+  their software monitors during three Stop/Start/switch cycles, native virtual-sink
+  volume adjustment, and selected-null removal/recovery. Recorded signal/silence
+  establishes software behavior only; see [integrated results](integrated-verification.md).
 
 Disposable `support.null-audio-sink` outputs have an existing audio Device ID only
 so they pass through normal discovery. Their native null ports never feed that
