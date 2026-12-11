@@ -1,5 +1,7 @@
 # Virtual speaker design
 
+The scope below describes the implemented Bypass baseline. The [playback effects specification](effects-design.md) defines the agreed next version with selectable 16D processing, superseding the no-effects restriction for that mode. The listener has confirmed the design; effects implementation and acceptance are not yet complete.
+
 ## Confirmed scope
 
 - First platform: Ubuntu.
