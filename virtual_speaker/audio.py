@@ -57,13 +57,52 @@ class Audio:
         return next((o for o in graph if o['type'].endswith(':Node') and props(o).get('node.name') == name), None)
 
     def devices(self, graph):
-        hardware = {o['id'] for o in graph if o['type'].endswith(':Device')
+        hardware = {o['id']: o for o in graph if o['type'].endswith(':Device')
                     and props(o).get('device.api') in ('alsa', 'bluez5')}
+
+        def available(node):
+            device = hardware.get(props(node).get('device.id'))
+            if device is None:
+                return False
+            if props(device).get('api.bluez5.connection', 'connected') != 'connected':
+                return False
+            params = device.get('info', {}).get('params', {})
+            profiles = params.get('Profile', [])
+            if profiles and all(p.get('name') == 'off' or p.get('available') == 'no'
+                                for p in profiles):
+                return False
+            # A suspended node may still be connected; Route availability is the
+            # hardware signal. Unknown availability must remain usable (e.g. ALSA).
+            index = props(node).get('card.profile.device')
+            if index is None:
+                return True
+            active_profiles = {p['index'] for p in profiles if 'index' in p}
+            routes = [r for r in params.get('EnumRoute', [])
+                      if r.get('direction') == 'Output' and index in r.get('devices', [])
+                      and (not active_profiles or not r.get('profiles')
+                           or active_profiles.intersection(r['profiles']))]
+            if routes:
+                return any(r.get('available') != 'no' for r in routes)
+            # With an active profile, no compatible route means this stale node
+            # belongs to another profile. Devices without route metadata still work.
+            return not params.get('EnumRoute')
+
         return sorted([
             o for o in graph if o['type'].endswith(':Node')
             and props(o).get('media.class') == 'Audio/Sink'
-            and props(o).get('device.id') in hardware
+            and available(o)
         ], key=lambda o: str(props(o).get('node.description', props(o).get('node.name', ''))))
+
+    def forwarding_to(self, graph, serial):
+        source = self.node(graph, PLAYBACK_NAME)
+        target = next((o for o in self.devices(graph)
+                       if props(o).get('object.serial') == serial), None)
+        if source is None or target is None:
+            return False
+        links = [o['info'] for o in graph if o['type'].endswith(':Link')
+                 and o.get('info', {}).get('output-node-id') == source['id']]
+        return (len(links) == 2 and all(link['input-node-id'] == target['id']
+                                      and link.get('state') != 'error' for link in links))
 
     def stop(self):
         graph = snapshot()
@@ -101,9 +140,9 @@ class Audio:
                 subprocess.run(['pw-link', str(outputs[channel]['id']), str(inputs[channel]['id'])],
                                check=True, capture_output=True, timeout=3)
             current = snapshot()
-            if not any(props(o).get('object.serial') == serial for o in self.devices(current)):
+            if not self.forwarding_to(current, serial):
                 raise AudioError('Output disconnected. Select an output device again.')
-        except (subprocess.SubprocessError, AudioError) as exc:
+        except (OSError, subprocess.SubprocessError, AudioError) as exc:
             self.stop()
             raise AudioError('Could not connect the selected output. Select an available output and try again.') from exc
 
