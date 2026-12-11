@@ -44,14 +44,16 @@ def controls(widget):
         child = child.get_next_sibling()
 
 
-class WindowTest(unittest.TestCase):
+class WindowFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if hasattr(cls, "application"):
+        if hasattr(WindowFixture, "application"):
             return
-        cls.application = VirtualSpeakerApplication()
-        cls.application.register(None)
+        WindowFixture.application = VirtualSpeakerApplication()
+        WindowFixture.application.register(None)
 
+
+class WindowTest(WindowFixture):
     def test_launch_adds_speaker_and_window_close_removes_it(self):
         self.assertEqual(speaker_nodes(), [], 'Close any running virtual speaker first')
         before = default_outputs()
@@ -84,7 +86,7 @@ class WindowTest(unittest.TestCase):
             start.emit('clicked')
             settle(lambda: stop.get_sensitive())
             nodes = graph()
-            own = next(o for o in nodes if o.get('info', {}).get('props', {}).get('node.name') == '16d.virtual-speaker.forward')
+            own = next(o for o in nodes if o.get('info', {}).get('props', {}).get('node.name') == '16d.virtual-speaker')
             links = [o for o in nodes if o.get('info', {}).get('output-node-id') == own['id']]
             self.assertEqual(len(links), 2)
             self.assertEqual(len({o['info']['input-node-id'] for o in links}), 1)

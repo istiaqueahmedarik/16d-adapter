@@ -11,6 +11,7 @@ import tempfile
 import time
 import wave
 import unittest
+from unittest.mock import patch
 
 import test_window as fixture
 from test_window import controls, default_outputs, graph, settle, speaker_nodes
@@ -21,17 +22,7 @@ def properties(obj):
     return obj.get('info', {}).get('props', {})
 
 
-class SwitchingTest(fixture.WindowTest):
-    @classmethod
-    def setUpClass(cls):
-        if not hasattr(fixture.WindowTest, "application"):
-            fixture.WindowTest.setUpClass()
-        cls.application = fixture.WindowTest.application
-
-    # Keep the shared application but do not repeat inherited tests.
-    test_launch_adds_speaker_and_window_close_removes_it = None
-    test_window_start_stop_preserves_speaker_and_only_links_selected_output = None
-
+class SwitchingTest(fixture.WindowFixture):
     def setUp(self):
         self.before = default_outputs()
         self.names = []
@@ -78,7 +69,7 @@ class SwitchingTest(fixture.WindowTest):
 
     def links(self):
         nodes = graph()
-        own = next(o for o in nodes if properties(o).get('node.name') == '16d.virtual-speaker.forward')
+        own = next(o for o in nodes if properties(o).get('node.name') == '16d.virtual-speaker')
         return [o for o in nodes if o.get('info', {}).get('output-node-id') == own['id']]
 
     def tearDown(self):
@@ -90,6 +81,82 @@ class SwitchingTest(fixture.WindowTest):
             if obj:
                 subprocess.run(['pw-cli', 'destroy', str(obj['id'])], check=True, capture_output=True)
         self.assertEqual(default_outputs(), self.before)
+
+    def test_graph_control_failure_keeps_sink_silent_until_explicit_recovery(self):
+        self.select('a')
+        self.start.emit('clicked')
+        settle(lambda: len(self.links()) == 2)
+        serial = properties(speaker_nodes()[0])['object.serial']
+        # Fault at OS boundary: pw-dump timeout while native server remains alive.
+        real = subprocess.check_output
+        def fail_dump(command, *args, **kwargs):
+            if command == ['pw-dump']:
+                raise subprocess.TimeoutExpired(command, 3)
+            return real(command, *args, **kwargs)
+        with patch('subprocess.check_output', side_effect=fail_dump):
+            deadline = time.monotonic() + .7
+            while time.monotonic() < deadline:
+                while fixture.GLib.MainContext.default().pending():
+                    fixture.GLib.MainContext.default().iteration(False)
+                time.sleep(.02)
+        settle(lambda: not self.links())
+        self.assertEqual(properties(speaker_nodes()[0])['object.serial'], serial)
+        self.assertFalse(self.start.get_sensitive())
+        self.start.emit('clicked')
+        self.assertEqual(self.links(), [])
+        # Explicit output reselection is recovery; elapsed time alone is not.
+        self.select('a')
+        self.start.emit('clicked')
+        settle(lambda: len(self.links()) == 2)
+
+    def test_stop_needs_no_dump_or_disconnect_command_and_preserves_sink(self):
+        self.select('a')
+        self.start.emit('clicked')
+        settle(lambda: len(self.links()) == 2)
+        serial = properties(speaker_nodes()[0])['object.serial']
+        # Simulate both failing external control commands. Stop must use its
+        # independent native ownership boundary, not destroy the playback sink.
+        real_run = subprocess.run
+        real_output = subprocess.check_output
+        def fail_output(command, *args, **kwargs):
+            if command == ['pw-dump']:
+                raise subprocess.TimeoutExpired(command, 3)
+            return real_output(command, *args, **kwargs)
+        def fail_disconnect(command, *args, **kwargs):
+            if command[:2] == ['pw-link', '-d']:
+                raise subprocess.TimeoutExpired(command, 3)
+            return real_run(command, *args, **kwargs)
+        with patch('subprocess.check_output', side_effect=fail_output), patch('subprocess.run', side_effect=fail_disconnect):
+            self.stop.emit('clicked')
+        settle(lambda: not self.links())
+        self.assertEqual(properties(speaker_nodes()[0])['object.serial'], serial)
+        self.assertFalse(self.start.get_sensitive())
+        self.select('a')
+        self.start.emit('clicked')
+        settle(lambda: len(self.links()) == 2)
+
+    def test_same_node_profile_change_revokes_selection_and_does_not_resume(self):
+        self.select('a')
+        self.start.emit('clicked')
+        settle(lambda: len(self.links()) == 2)
+        serial = properties(self.output('a'))['object.serial']
+        real = subprocess.check_output
+        def changed_profile(command, *args, **kwargs):
+            data = real(command, *args, **kwargs)
+            if command == ['pw-dump']:
+                import json
+                nodes = json.loads(data)
+                hardware = next(o for o in nodes if o['id'] == self.hardware)
+                hardware['info']['params']['Profile'][0]['index'] += 1000
+                return json.dumps(nodes).encode()
+            return data
+        with patch('subprocess.check_output', side_effect=changed_profile):
+            settle(lambda: not self.stop.get_sensitive())
+        self.assertEqual(properties(self.output('a'))['object.serial'], serial)
+        self.assertEqual(self.links(), [])
+        self.assertEqual(self.selector.get_selected(), 0)
+        self.start.emit('clicked')
+        self.assertEqual(self.links(), [])
 
     def test_switch_while_forwarding_moves_only_to_new_output(self):
         self.select('a')
@@ -220,13 +287,18 @@ class SwitchingTest(fixture.WindowTest):
                 self.assertLess(level('b'), 1)
                 # Native server volume on the owned sink uses the same Props
                 # boundary as desktop volume controls; no hardware volume changes.
-                subprocess.run(['pw-cli', 'set-param', str(speaker_nodes()[0]['id']),
-                                'Props', '{ volume: 0.25 }'], check=True, capture_output=True)
+                subprocess.run(['wpctl', 'set-volume', str(speaker_nodes()[0]['id']),
+                                '0.25'], check=True, capture_output=True)
                 quiet = level('a')
                 self.assertLess(quiet, full * 0.5)
                 self.assertGreater(quiet, 1)
-                subprocess.run(['pw-cli', 'set-param', str(speaker_nodes()[0]['id']),
-                                'Props', '{ volume: 1.0 }'], check=True, capture_output=True)
+                subprocess.run(['wpctl', 'set-volume', str(speaker_nodes()[0]['id']),
+                                '1.0'], check=True, capture_output=True)
+                subprocess.run(['wpctl', 'set-mute', str(speaker_nodes()[0]['id']),
+                                '1'], check=True, capture_output=True)
+                self.assertLess(level('a'), 1)
+                subprocess.run(['wpctl', 'set-mute', str(speaker_nodes()[0]['id']),
+                                '0'], check=True, capture_output=True)
                 for _ in range(3):
                     self.stop.emit('clicked')
                     self.assertEqual(self.links(), [])
