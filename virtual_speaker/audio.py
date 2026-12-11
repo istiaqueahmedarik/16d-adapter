@@ -1,0 +1,198 @@
+"""Native PipeWire control only. Audio never enters the Python process."""
+import json
+import subprocess
+import tempfile
+import time
+
+SINK_NAME = '16d.virtual-speaker'
+
+
+class AudioError(RuntimeError):
+    pass
+
+
+def snapshot():
+    try:
+        return json.loads(subprocess.check_output(['pw-dump'], timeout=3, stderr=subprocess.PIPE))
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise AudioError('Cannot read PipeWire. Check that your audio session is running.') from exc
+
+
+def props(obj):
+    return obj.get('info', {}).get('props', {})
+
+
+class Audio:
+    def __init__(self):
+        self.process = None
+        self.links = []
+        self.errors = tempfile.TemporaryFile(mode='w+t')
+
+    def open(self):
+        # Keep the sink independently owned: losing forwarding control must never
+        # remove application playback's destination and trigger desktop fallback.
+        self.process = subprocess.Popen(['pw-cli'], stdin=subprocess.PIPE,
+                                        stdout=subprocess.DEVNULL, stderr=self.errors,
+                                        text=True)
+        self.process.stdin.write('create-node adapter { factory.name = support.null-audio-sink '
+                                 'node.name = "' + SINK_NAME + '" '
+                                 'node.description = "16d Virtual Speaker" '
+                                 'media.class = Audio/Sink node.virtual = true '
+                                 'priority.session = 0 node.autoconnect = false '
+                                 'monitor.channel-volumes = true '
+                                 'audio.position = [ FL FR ] }\n')
+        self.process.stdin.flush()
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                raise AudioError('PipeWire could not create the virtual speaker.')
+            if self.node(snapshot(), SINK_NAME):
+                return
+            time.sleep(.03)
+        self.close()
+        raise AudioError('Timed out creating the virtual speaker.')
+
+    @staticmethod
+    def node(graph, name):
+        return next((o for o in graph if o['type'].endswith(':Node') and props(o).get('node.name') == name), None)
+
+    def devices(self, graph):
+        hardware = {o['id']: o for o in graph if o['type'].endswith(':Device')
+                    and props(o).get('device.api') in ('alsa', 'bluez5')}
+
+        def available(node):
+            device = hardware.get(props(node).get('device.id'))
+            if device is None:
+                return False
+            if props(device).get('api.bluez5.connection', 'connected') != 'connected':
+                return False
+            params = device.get('info', {}).get('params', {})
+            profiles = params.get('Profile', [])
+            if profiles and all(p.get('name') == 'off' or p.get('available') == 'no'
+                                for p in profiles):
+                return False
+            # A suspended node may still be connected; Route availability is the
+            # hardware signal. Unknown availability must remain usable (e.g. ALSA).
+            index = props(node).get('card.profile.device')
+            if index is None:
+                # Null adapters have no physical route to switch under us. Real
+                # outputs without route identity cannot meet the safety contract.
+                return props(node).get("factory.name") == "support.null-audio-sink"
+            active_profiles = {p['index'] for p in profiles if 'index' in p}
+            # Check every profile: a shared ALSA PCM can retain its node and links
+            # while policy reroutes headphones to speakers between status polls.
+            routes = [r for r in params.get('EnumRoute', [])
+                      if r.get('direction') == 'Output' and index in r.get('devices', [])]
+            if props(device).get('device.api') == 'alsa' and len(routes) != 1:
+                return False
+            compatible = [r for r in routes if not active_profiles or not r.get('profiles')
+                          or active_profiles.intersection(r['profiles'])]
+            active = [r for r in params.get('Route', [])
+                      if r.get('direction') == 'Output' and r.get('device') == index]
+            return bool(compatible and active and all(r.get('available') != 'no' and
+                        any(r.get('index') == candidate.get('index') and
+                            candidate.get('available') != 'no' for candidate in compatible)
+                        for r in active))
+
+        return sorted([
+            o for o in graph if o['type'].endswith(':Node')
+            and props(o).get('media.class') == 'Audio/Sink'
+            and available(o)
+        ], key=lambda o: str(props(o).get('node.description', props(o).get('node.name', ''))))
+
+    def identity(self, graph, serial):
+        node = next((o for o in self.devices(graph) if props(o).get('object.serial') == serial), None)
+        if node is None:
+            return None
+        device = next(o for o in graph if o['id'] == props(node)['device.id'])
+        params = device.get('info', {}).get('params', {})
+        index = props(node).get('card.profile.device')
+        return (serial, props(device).get('object.serial'), index,
+                tuple(p.get('index') for p in params.get('Profile', [])),
+                tuple((r.get('index'), r.get('name')) for r in params.get('Route', [])
+                      if r.get('direction') == 'Output' and r.get('device') == index))
+
+    def forwarding_to(self, graph, serial):
+        source = self.node(graph, SINK_NAME)
+        target = next((o for o in self.devices(graph)
+                       if props(o).get('object.serial') == serial), None)
+        if source is None or target is None:
+            return False
+        sinks = {o['id'] for o in graph if props(o).get('media.class') == 'Audio/Sink'}
+        links = [o['info'] for o in graph if o['type'].endswith(':Link')
+                 and o.get('info', {}).get('output-node-id') == source['id']
+                 and o.get('info', {}).get('input-node-id') in sinks]
+        return (len(links) == 2 and all(link['input-node-id'] == target['id']
+                                      and link.get('state') != 'error' for link in links))
+
+    @staticmethod
+    def terminate(process):
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=3)
+
+    def stop(self):
+        # Non-lingering links belong to a separate client. Its exit revokes forwarding
+        # without any graph query or disconnect command, even when those fail.
+        for process in self.links:
+            self.terminate(process)
+        for process in self.links:
+            process.stdin.close()
+        self.links.clear()
+
+    def start(self, serial, identity=None):
+        self.stop()
+        graph = snapshot()
+        target = next((o for o in self.devices(graph) if props(o).get('object.serial') == serial), None)
+        source = self.node(graph, SINK_NAME)
+        if target is None or source is None or (identity is not None and self.identity(graph, serial) != identity):
+            raise AudioError('Output unavailable. Select an output device again.')
+        def ports(node, direction):
+            return {props(o).get('audio.channel'): o for o in graph
+                    if o['type'].endswith(':Port') and props(o).get('node.id') == node['id']
+                    and props(o).get('port.direction') == direction}
+        outputs, inputs = ports(source, 'out'), ports(target, 'in')
+        if not all(c in outputs and c in inputs for c in ('FL', 'FR')):
+            raise AudioError('This version requires an output with front left and right channels.')
+        try:
+            owner = subprocess.Popen(['pw-cli'], stdin=subprocess.PIPE, text=True,
+                                     stdout=subprocess.DEVNULL, stderr=self.errors)
+            self.links.append(owner)
+            for channel in ('FL', 'FR'):
+                owner.stdin.write('create-link ' + str(source['id']) + ' ' +
+                                  str(props(outputs[channel])['port.id']) + ' ' +
+                                  str(target['id']) + ' ' + str(props(inputs[channel])['port.id']) +
+                                  ' { object.linger = false }\n')
+            owner.stdin.flush()
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                if any(p.poll() is not None for p in self.links):
+                    break
+                current = snapshot()
+                if identity is not None and self.identity(current, serial) != identity:
+                    raise AudioError('Output route or profile changed. Select an output again.')
+                if self.forwarding_to(current, serial):
+                    return
+                time.sleep(.02)
+            raise AudioError('Output disconnected. Select an output device again.')
+        except (OSError, subprocess.SubprocessError, AudioError) as exc:
+            self.stop()
+            raise AudioError('Could not connect the selected output. Select an available output and try again.') from exc
+
+    def close(self):
+        self.stop()
+        if self.process is not None:
+            if self.process.poll() is None:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait(timeout=3)
+            self.process.stdin.close()
+            self.process = None
+        self.errors.close()
