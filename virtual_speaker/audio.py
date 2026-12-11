@@ -165,14 +165,7 @@ class Audio:
         if effect not in (0, 1):
             raise AudioError('Unknown playback effect.')
         self.effect = effect
-        if self.processor is not None:
-            if self.processor.poll() is not None:
-                raise AudioError('Playback processor failed. Select an output to restart.')
-            try:
-                self.processor.stdin.write('mode ' + str(effect) + '\n')
-                self.processor.stdin.flush()
-            except (OSError, ValueError) as exc:
-                raise AudioError('Playback processor failed. Select an output to restart.') from exc
+        self._send_control('mode ' + str(effect) + '\n')
 
     def set_orbit(self, **changes):
         bounds = {'period': (3, 30), 'intensity': (0, 1), 'direction': (-1, 1)}
@@ -180,24 +173,20 @@ class Audio:
             if key not in bounds or not bounds[key][0] <= value <= bounds[key][1] or (key == 'direction' and value not in (-1, 1)):
                 raise AudioError('Invalid orbit control.')
         self.orbit.update(changes)
-        if self.processor is not None:
-            if self.processor.poll() is not None:
-                raise AudioError('Playback processor failed. Select an output to restart.')
-            try:
-                self.processor.stdin.write(''.join(f'{key} {value}\n' for key, value in changes.items()))
-                self.processor.stdin.flush()
-            except (OSError, ValueError) as exc:
-                raise AudioError('Playback processor failed. Select an output to restart.') from exc
+        self._send_control(''.join(f'{key} {value}\n' for key, value in changes.items()))
 
     def set_room_amount(self, amount):
         if not 0 <= amount <= 1:
             raise AudioError('Room amount must be between 0 and 1.')
         self.room_amount = amount
+        self._send_control('room ' + str(amount) + '\n')
+
+    def _send_control(self, command):
         if self.processor is not None:
             if self.processor.poll() is not None:
                 raise AudioError('Playback processor failed. Select an output to restart.')
             try:
-                self.processor.stdin.write('room ' + str(amount) + '\n')
+                self.processor.stdin.write(command)
                 self.processor.stdin.flush()
             except (OSError, ValueError) as exc:
                 raise AudioError('Playback processor failed. Select an output to restart.') from exc

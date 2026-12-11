@@ -1,25 +1,13 @@
 """Real GTK -> native graph/output seam, using isolated disposable outputs."""
 import unittest
 import subprocess
-import test_window as fixture
 from test_window import controls, graph, settle, speaker_nodes
-import test_switching as switching
+import effects_fixture
 from test_switching import properties
 from gi.repository import Gtk
 
 
-class EffectsTest(fixture.WindowFixture):
-    setUp = switching.SwitchingTest.setUp
-    tearDown = switching.SwitchingTest.tearDown
-    create_output = switching.SwitchingTest.create_output
-    output = switching.SwitchingTest.output
-    select = switching.SwitchingTest.select
-    links = switching.SwitchingTest.links
-
-    def effect_selector(self):
-        return next(w for w in controls(self.window) if isinstance(w, Gtk.DropDown)
-                    and w.get_model().get_string(0) == 'Bypass')
-
+class EffectsTest(effects_fixture.EffectsFixture):
     def test_explicit_effect_start_owns_complete_path_and_stop_preserves_sink(self):
         effect = self.effect_selector()
         self.assertEqual(effect.get_selected(), 0)
@@ -43,35 +31,6 @@ class EffectsTest(fixture.WindowFixture):
         settle(lambda: not self.links())
         self.assertEqual(len(speaker_nodes()), 1)
         settle(lambda: not any(properties(o).get('node.name', '').startswith('16d.processor.') for o in graph()))
-
-    def record(self, directory, seconds=.5, suffix='a'):
-        import pathlib
-        import wave
-        import numpy as np
-        path = pathlib.Path(directory) / 'captured.wav'
-        target = properties(self.output(suffix))['object.serial']
-        recorder = subprocess.Popen(['pw-record', '--target', str(target), '--properties',
-            'stream.capture.sink=true node.dont-fallback=true node.dont-reconnect=true',
-            '--rate', '48000', '--channels', '2', '--format', 's16', '--sample-count',
-            str(int(48000 * seconds)), str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        try:
-            # Keep GTK health monitoring active throughout recording.
-            import time
-            deadline = time.monotonic() + seconds + 5
-            while recorder.poll() is None and time.monotonic() < deadline:
-                while fixture.GLib.MainContext.default().pending():
-                    fixture.GLib.MainContext.default().iteration(False)
-                time.sleep(.01)
-            self.assertIsNotNone(recorder.poll(), 'Recording timed out')
-            self.assertIn(recorder.returncode, (0, 1), recorder.stderr.read().decode())
-        finally:
-            if recorder.poll() is None:
-                recorder.terminate()
-            recorder.communicate(timeout=3)
-        with wave.open(str(path), 'rb') as audio:
-            self.assertEqual(audio.getparams()[:3], (2, 2, 48000))
-            self.assertEqual(audio.getnframes(), int(48000 * seconds))
-            return np.frombuffer(audio.readframes(audio.getnframes()), dtype='<i2').reshape(-1, 2).astype(float)
 
     def test_native_scene_retains_stereo_and_changes_spectral_cues_over_full_orbit(self):
         import pathlib
@@ -167,12 +126,3 @@ class EffectsTest(fixture.WindowFixture):
         self.assertEqual(self.links(), [])
         self.start.emit('clicked')
         settle(lambda: self.stop.get_sensitive())
-
-    def crash_processor(self):
-        import os
-        import signal
-        nodes = graph()
-        processor = next(o for o in nodes if o['type'].endswith(':Node') and
-                         properties(o).get('node.name', '').startswith('16d.processor.'))
-        client = next(o for o in nodes if o['id'] == properties(processor)['client.id'])
-        os.kill(int(properties(client)['application.process.id']), signal.SIGKILL)

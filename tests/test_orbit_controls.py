@@ -3,16 +3,11 @@ import unittest
 import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk
-import test_effects
+import effects_fixture
 from test_window import controls
 
 
-class OrbitControlsTest(test_effects.EffectsTest):
-    # Reuse fixture/helpers, without repeating the other ticket's test methods.
-    test_explicit_effect_start_owns_complete_path_and_stop_preserves_sink = None
-    test_native_scene_retains_stereo_and_changes_spectral_cues_over_full_orbit = None
-    test_processor_crash_silences_routes_and_requires_explicit_recovery = None
-
+class OrbitControlsTest(effects_fixture.EffectsFixture):
     def orbit_controls(self):
         scales = {w.get_name(): w for w in controls(self.window) if isinstance(w, Gtk.Scale)}
         direction = next(w for w in controls(self.window) if isinstance(w, Gtk.DropDown)
