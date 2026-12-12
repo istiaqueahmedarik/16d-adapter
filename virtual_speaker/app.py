@@ -7,6 +7,8 @@ gi.require_version('Gtk', '4.0')
 from gi.repository import Gio, GLib, Gtk
 
 from .audio import Audio, AudioError, props, snapshot
+from .effect_row import EffectRow
+from .settings import MAX_EFFECTS, Preferences, new_effect, hrtf_name
 
 
 class VirtualSpeakerApplication(Gtk.Application):
@@ -20,6 +22,9 @@ class VirtualSpeakerApplication(Gtk.Application):
         self.running = False
         self.devices = []
         self.timer = None
+        self.preferences = Preferences()
+        self.save_timer = None
+        self.settings = None
 
     def do_activate(self):
         if self.window:
@@ -31,46 +36,66 @@ class VirtualSpeakerApplication(Gtk.Application):
         self.failed = False
         self.running = False
         self.window = Gtk.ApplicationWindow(application=self, title='16d Virtual Speaker')
-        self.window.set_default_size(410, 250)
+        self.window.set_default_size(620, 760)
         self.window.connect('close-request', self.on_close)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         for setter in (box.set_margin_start, box.set_margin_end, box.set_margin_top, box.set_margin_bottom):
             setter(22)
-        box.append(Gtk.Label(label='16d Virtual Speaker', xalign=0))
+        title = Gtk.Label(label='16d Virtual Speaker', xalign=0)
+        title.add_css_class('title-2')
+        box.append(title)
         instructions = Gtk.Label(label='Choose “16d Virtual Speaker” in Ubuntu Sound settings.\nThen select where you want to listen.', xalign=0, wrap=True)
         box.append(instructions)
         box.append(Gtk.Label(label='Output device', xalign=0))
         self.selector = Gtk.DropDown.new_from_strings(['Select an output device…'])
         self.selector.connect('notify::selected', self.on_select)
         box.append(self.selector)
-        box.append(Gtk.Label(label='Playback effect', xalign=0))
-        self.effect_selector = Gtk.DropDown.new_from_strings(['Bypass', '16D'])
-        self.effect_selector.connect('notify::selected', self.on_effect)
-        box.append(self.effect_selector)
-        box.append(Gtk.Label(label='16D is designed for stereo headphones or earbuds.', xalign=0, wrap=True))
-        for name, label, lower, upper, step, initial in (
-                ('orbit-period', 'Orbit period (seconds)', 3, 30, .5, 12),
-                ('orbit-intensity', 'Intensity (%) — height and distance', 0, 100, 1, 60)):
-            box.append(Gtk.Label(label=label, xalign=0))
-            scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lower, upper, step)
-            scale.set_name(name)
-            scale.set_digits(1 if name == 'orbit-period' else 0)
-            scale.set_draw_value(True)
-            scale.set_value(initial)
-            scale.connect('value-changed', self.on_orbit)
-            box.append(scale)
-        self.direction_selector = Gtk.DropDown.new_from_strings(['Clockwise', 'Counterclockwise'])
-        self.direction_selector.connect('notify::selected', self.on_direction)
-        box.append(Gtk.Label(label='Orbit direction (viewed from above)', xalign=0))
-        box.append(self.direction_selector)
-        box.append(Gtk.Label(label='Room amount (0–1)', xalign=0))
-        self.room_amount = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, .01)
-        self.room_amount.set_name('room-amount')
-        self.room_amount.set_digits(2)
-        self.room_amount.set_draw_value(True)
-        self.room_amount.set_value(.2)
-        self.room_amount.connect('value-changed', self.on_room_amount)
-        box.append(self.room_amount)
+        self.settings, warning = self.preferences.load()
+        self.profile_label = Gtk.Label(label='Spatial profile: ' + hrtf_name(self.settings), xalign=0)
+        self.profile_label.add_css_class('dim-label')
+        box.append(self.profile_label)
+        heading = Gtk.Label(label='Effect chain', xalign=0)
+        heading.add_css_class('heading')
+        box.append(heading)
+        box.append(Gtk.Label(label='Sound flows from top to bottom. Up to 8 effects.', xalign=0))
+        self.chain_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_min_content_height(220)
+        scroll.set_vexpand(True)
+        scroll.set_child(self.chain_box)
+        box.append(scroll)
+        add_row = Gtk.Box(spacing=10)
+        self.add_selector = Gtk.DropDown.new_from_strings(['16D', 'Reverb'])
+        self.add_selector.set_hexpand(True)
+        add_row.append(self.add_selector)
+        self.add_button = Gtk.Button(label='Add effect')
+        self.add_button.connect('clicked', self.on_add_effect)
+        add_row.append(self.add_button)
+        box.append(add_row)
+        self.render_chain()
+        box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        heading = Gtk.Label(label='Master volume (dB)', xalign=0)
+        heading.add_css_class('heading')
+        box.append(heading)
+        self.master = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, -60, 18, .5)
+        self.master.set_name('master-volume')
+        self.master.set_digits(1)
+        self.master.set_draw_value(True)
+        self.master.add_mark(0, Gtk.PositionType.BOTTOM, '0 dB')
+        self.master.set_value(self.settings['master_db'])
+        self.master.connect('value-changed', self.on_master)
+        box.append(self.master)
+        volume_row = Gtk.Box(spacing=10)
+        self.mute = Gtk.CheckButton(label='Mute')
+        self.mute.set_active(self.settings['muted'])
+        self.mute.connect('toggled', self.on_mute)
+        volume_row.append(self.mute)
+        volume_row.append(Gtk.Label(label='Peak protection always on', xalign=0))
+        box.append(volume_row)
+        self.settings_status = Gtk.Label(label=warning or 'Playback always starts stopped. Changes are saved automatically.', xalign=0, wrap=True)
+        self.settings_status.add_css_class('dim-label')
+        box.append(self.settings_status)
         row = Gtk.Box(spacing=10)
         self.start_button = Gtk.Button(label='Start')
         self.start_button.set_sensitive(False)
@@ -87,6 +112,7 @@ class VirtualSpeakerApplication(Gtk.Application):
         self.window.present()
         try:
             self.audio = Audio()
+            self.audio.set_settings(self.settings)
             self.audio.open()
             self.refresh()
             self.timer = GLib.timeout_add(500, self.refresh)
@@ -139,36 +165,78 @@ class VirtualSpeakerApplication(Gtk.Application):
             self.revoke_selection(exc)
         return GLib.SOURCE_CONTINUE
 
-    def on_effect(self, selector, _param):
-        try:
-            if self.audio:
-                self.audio.set_effect(selector.get_selected())
-        except (AudioError, OSError, subprocess.SubprocessError) as exc:
-            self.revoke_selection(exc)
+    def render_chain(self):
+        expanded = {}
+        child = self.chain_box.get_first_child()
+        while child:
+            following = child.get_next_sibling()
+            if isinstance(child, EffectRow):
+                expanded[child.entry["id"]] = child.details.get_expanded()
+            self.chain_box.remove(child)
+            child = following
+        entries = self.settings['chain']
+        if not entries:
+            empty = Gtk.Label(label='No effects — original audio flows to Master volume.', xalign=0, wrap=True)
+            empty.set_margin_top(24)
+            empty.set_margin_bottom(24)
+            self.chain_box.append(empty)
+        for i, entry in enumerate(entries):
+            row = EffectRow(self, entry, i, len(entries))
+            row.details.set_expanded(expanded.get(entry['id'], False))
+            row.add_css_class('card')
+            self.chain_box.append(row)
+        self.add_button.set_sensitive(len(entries) < MAX_EFFECTS)
 
-    def on_orbit(self, scale):
-        try:
-            if self.audio:
-                if scale.get_name() == 'orbit-period':
-                    self.audio.set_orbit(period=scale.get_value())
-                else:
-                    self.audio.set_orbit(intensity=scale.get_value() / 100)
-        except (AudioError, OSError, subprocess.SubprocessError) as exc:
-            self.revoke_selection(exc)
+    def on_add_effect(self, _button):
+        if len(self.settings['chain']) >= MAX_EFFECTS:
+            return
+        kind = ('16D', 'Reverb')[self.add_selector.get_selected()]
+        self.settings['chain'].append(new_effect(kind, self.settings['chain']))
+        self.render_chain()
+        self.settings_changed()
 
-    def on_direction(self, selector, _param):
-        try:
-            if self.audio:
-                self.audio.set_orbit(direction=-1 if selector.get_selected() == 0 else 1)
-        except (AudioError, OSError, subprocess.SubprocessError) as exc:
-            self.revoke_selection(exc)
+    def move_effect(self, ident, delta):
+        chain = self.settings['chain']
+        i = next(i for i, e in enumerate(chain) if e['id'] == ident)
+        j = i + delta
+        if 0 <= j < len(chain):
+            chain[i], chain[j] = chain[j], chain[i]
+            self.render_chain()
+            self.settings_changed()
 
-    def on_room_amount(self, scale):
+    def remove_effect(self, ident):
+        self.settings['chain'][:] = [e for e in self.settings['chain'] if e['id'] != ident]
+        self.render_chain()
+        self.settings_changed()
+
+    def on_master(self, scale):
+        self.settings['master_db'] = scale.get_value()
+        self.settings_changed()
+
+    def on_mute(self, widget):
+        self.settings['muted'] = widget.get_active()
+        self.settings_changed()
+
+    def settings_changed(self):
+        # Coalesce slider/preset events into one complete native configuration.
+        if self.save_timer:
+            GLib.source_remove(self.save_timer)
+        self.save_timer = GLib.timeout_add(25, self.flush_settings)
+
+    def flush_settings(self):
+        self.save_timer = None
+        self.profile_label.set_label('Spatial profile: ' + hrtf_name(self.settings))
         try:
             if self.audio:
-                self.audio.set_room_amount(scale.get_value())
+                self.audio.set_settings(self.settings)
         except (AudioError, OSError, subprocess.SubprocessError) as exc:
             self.revoke_selection(exc)
+        try:
+            self.preferences.save(self.settings)
+            self.settings_status.set_label('Settings saved · Playback always starts stopped.')
+        except (OSError, ValueError) as exc:
+            self.settings_status.set_label(f'Could not save settings: {exc}')
+        return GLib.SOURCE_REMOVE
 
     def on_select(self, selector, _param):
         try:
@@ -213,6 +281,7 @@ class VirtualSpeakerApplication(Gtk.Application):
                 return
             if self.audio.identity(snapshot(), self.selected_serial) != self.selected_identity:
                 raise AudioError('Output route or profile changed. Select an output again.')
+            self.audio.set_settings(self.settings)
             self.audio.start(self.selected_serial, self.selected_identity)
             self.running = True
             self.refresh()
@@ -234,6 +303,9 @@ class VirtualSpeakerApplication(Gtk.Application):
         Gtk.Application.do_shutdown(self)
 
     def on_close(self, _window):
+        if self.save_timer:
+            GLib.source_remove(self.save_timer)
+            self.flush_settings()
         if self.timer:
             GLib.source_remove(self.timer)
             self.timer = None

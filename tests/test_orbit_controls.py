@@ -20,7 +20,7 @@ class OrbitControlsTest(effects_fixture.EffectsFixture):
         self.assertEqual(intensity.get_value(), 60)
         self.assertEqual(direction.get_selected(), 0)
         self.select('a')
-        self.effect_selector().set_selected(1)
+        self.enable_16d(True)
         self.start.emit('clicked')
         from test_window import settle
         settle(lambda: self.stop.get_sensitive())
@@ -69,7 +69,7 @@ class OrbitControlsTest(effects_fixture.EffectsFixture):
                     return next((o for o in objects if o['type'].endswith(':Node') and properties(o).get('client.id') in clients), None)
                 settle(lambda: player_node() is not None)
                 subprocess.run(['wpctl', 'set-volume', str(player_node()['id']), '1.0'], check=True, capture_output=True)
-                self.effect_selector().set_selected(1)
+                self.enable_16d(True)
 
                 def features(seconds):
                     captured = self.record(directory, seconds)
@@ -119,14 +119,14 @@ class OrbitControlsTest(effects_fixture.EffectsFixture):
                 self.assertLess(np.max(np.abs(self.record(directory)[12000:])), 1)
                 self.start.emit('clicked')
                 settle(lambda: self.stop.get_sensitive())
-                self.effect_selector().set_selected(0)
+                self.enable_16d(False)
                 dry = self.record(directory, 1)[12000:]
                 self.assertGreater(np.max(np.abs(dry)), 5000)
             finally:
                 if player.poll() is None:
                     player.terminate()
                 player.communicate(timeout=3)
-            self.effect_selector().set_selected(1)
+            self.enable_16d(True)
             self.assertLess(np.max(np.abs(self.record(directory)[12000:])), 1)
 
 

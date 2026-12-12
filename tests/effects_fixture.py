@@ -8,16 +8,26 @@ from gi.repository import Gtk
 
 
 class EffectsFixture(fixture.WindowFixture):
-    setUp = switching.SwitchingTest.setUp
+    def setUp(self):
+        switching.SwitchingTest.setUp(self)
+        # Existing orbit scenarios use one disabled 16D entry, created through UI.
+        self.application.add_selector.set_selected(0)
+        self.application.add_button.emit('clicked')
+        next(w for w in controls(self.window) if isinstance(w, Gtk.Expander)).set_expanded(True)
+        self.motion_enabled().set_active(False)
+
     tearDown = switching.SwitchingTest.tearDown
     create_output = switching.SwitchingTest.create_output
     output = switching.SwitchingTest.output
     select = switching.SwitchingTest.select
     links = switching.SwitchingTest.links
 
-    def effect_selector(self):
-        return next(w for w in controls(self.window) if isinstance(w, Gtk.DropDown)
-                    and w.get_model().get_string(0) == 'Bypass')
+    def motion_enabled(self):
+        return next(w for w in controls(self.window) if isinstance(w, Gtk.CheckButton)
+                    and w.get_label().endswith('. 16D'))
+
+    def enable_16d(self, enabled=True):
+        self.motion_enabled().set_active(enabled)
 
     def record(self, directory, seconds=.5, suffix='a'):
         import pathlib

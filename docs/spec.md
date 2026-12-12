@@ -1,5 +1,7 @@
 # Ubuntu virtual speaker with minimal added latency
 
+> Update (2026-12-12): [Master volume and effect chain](effect-chain-design.md) supersedes the single-effect, no-volume-slider, and no-persistence scope below. This document retains the earlier design and evidence.
+
 The original Bypass requirements below are extended by the [playback effects specification](effects-design.md). That specification supersedes the no-effects restriction for 16D and defines its separate latency and listening acceptance. The listener has confirmed shared understanding and authorized the next version; implementation and acceptance are not yet complete.
 
 ## Problem Statement

@@ -3,6 +3,8 @@ import json
 import subprocess
 import time
 import unittest
+import tempfile
+from virtual_speaker.settings import Preferences
 
 import gi
 gi.require_version('Gtk', '4.0')
@@ -64,11 +66,16 @@ class WindowFixture(unittest.TestCase):
     def setUpClass(cls):
         if hasattr(WindowFixture, "application"):
             return
+        WindowFixture.settings_dir = tempfile.TemporaryDirectory(prefix="16d-test-settings-")
         WindowFixture.application = VirtualSpeakerApplication()
+        WindowFixture.application.preferences = Preferences(WindowFixture.settings_dir.name + "/settings.json")
         WindowFixture.application.register(None)
 
 
 class WindowTest(WindowFixture):
+    def setUp(self):
+        self.application.preferences.path.unlink(missing_ok=True)
+
     def test_launch_adds_speaker_and_window_close_removes_it(self):
         self.assertEqual(speaker_nodes(), [], 'Close any running virtual speaker first')
         before = default_outputs()

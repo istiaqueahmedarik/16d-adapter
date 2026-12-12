@@ -38,13 +38,13 @@ class TransitionTest(effects_fixture.EffectsFixture):
                 settle(lambda: stream_node() is not None)
                 subprocess.run(['wpctl', 'set-volume', str(stream_node()['id']), '1'], check=True, capture_output=True)
                 self.record(directory, .5)
-                actions = [lambda: self.effect_selector().set_selected(1),
-                           lambda: self.effect_selector().set_selected(0),
-                           lambda: self.effect_selector().set_selected(1)]
+                actions = [lambda: self.enable_16d(True),
+                           lambda: self.enable_16d(False),
+                           lambda: self.enable_16d(True)]
                 for widget in controls(self.window):
-                    if isinstance(widget, Gtk.Scale):
+                    if isinstance(widget, Gtk.Scale) and widget.get_name() != 'master-volume':
                         actions.append(lambda w=widget: w.set_value(w.get_adjustment().get_upper()))
-                actions.append(lambda: self.application.direction_selector.set_selected(1))
+                actions.append(lambda: next(w for w in controls(self.window) if isinstance(w, Gtk.DropDown) and w.get_model().get_string(0) == 'Clockwise').set_selected(1))
                 timers = [GLib.timeout_add(700 + i * 450, lambda action=a: (action(), False)[1]) for i, a in enumerate(actions)]
                 try:
                     result = self.record(directory, 5)
@@ -81,7 +81,7 @@ class TransitionTest(effects_fixture.EffectsFixture):
             self.assertEqual(self.selector.get_selected(), 0)
             self.assertEqual(self.links(), [])
             self.start.emit('clicked')
-            self.effect_selector().set_selected(1)
+            self.enable_16d(True)
             self.assertEqual(self.links(), [])
             self.select('a')
             self.assertEqual(self.links(), [])
@@ -111,7 +111,7 @@ class TransitionTest(effects_fixture.EffectsFixture):
         settle(lambda: self.stop.get_sensitive())
 
     def test_each_channel_on_both_route_edges_is_required(self):
-        self.effect_selector().set_selected(1)
+        self.enable_16d(True)
         for edge in ('input', 'output'):
             for channel in ('FL', 'FR'):
                 self.select('a')
@@ -132,7 +132,7 @@ class TransitionTest(effects_fixture.EffectsFixture):
         settle(lambda: self.stop.get_sensitive())
 
     def test_native_start_failure_and_control_eof_latch_visible_failure(self):
-        self.effect_selector().set_selected(1)
+        self.enable_16d(True)
         self.select('a')
         with patch.dict(os.environ, {'SIXTEEND_HRTF': '/nonexistent/16d-test-missing.sofa'}):
             self.start.emit('clicked')
@@ -155,7 +155,7 @@ class TransitionTest(effects_fixture.EffectsFixture):
         control_pipes[0].close()
         settle(lambda: not self.stop.get_sensitive() and not self.start.get_sensitive())
         self.assert_failed_until_explicit_restart()
-        self.assertEqual(self.effect_selector().get_selected(), 1)
+        self.assertEqual(int(self.motion_enabled().get_active()), 1)
 
     def test_output_selection_cannot_restart_a_fault_before_health_poll(self):
         import time
@@ -174,5 +174,5 @@ class TransitionTest(effects_fixture.EffectsFixture):
     remove_output = test_switching.SwitchingTest.remove_output
 
     def test_16d_live_signal_obeys_exclusive_switch_volume_disconnect_and_stop(self):
-        self.effect_selector().set_selected(1)
+        self.enable_16d(True)
         test_switching.SwitchingTest.test_live_signal_obeys_repeated_stop_switch_and_volume(self)

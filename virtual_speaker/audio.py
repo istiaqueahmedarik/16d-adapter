@@ -1,11 +1,12 @@
 """Native PipeWire control only. Audio never enters the Python process."""
 import json
-import os
 import pathlib
 import uuid
 import subprocess
 import tempfile
 import time
+
+from .settings import command, defaults, validate, hrtf_dataset
 
 SINK_NAME = '16d.virtual-speaker'
 
@@ -33,9 +34,7 @@ class Audio:
         self.processor = None
         self.processor_name = None
         self.processor_serial = None
-        self.effect = 0
-        self.orbit = {"period": 12.0, "intensity": .6, "direction": -1}
-        self.room_amount = .2
+        self.settings = defaults()
         self.errors = tempfile.TemporaryFile(mode='w+t')
 
     def open(self):
@@ -161,25 +160,13 @@ class Audio:
                 if o['type'].endswith(':Port') and props(o).get('node.id') == node['id']
                 and props(o).get('port.direction') == direction}
 
-    def set_effect(self, effect):
-        if effect not in (0, 1):
-            raise AudioError('Unknown playback effect.')
-        self.effect = effect
-        self._send_control('mode ' + str(effect) + '\n')
-
-    def set_orbit(self, **changes):
-        bounds = {'period': (3, 30), 'intensity': (0, 1), 'direction': (-1, 1)}
-        for key, value in changes.items():
-            if key not in bounds or not bounds[key][0] <= value <= bounds[key][1] or (key == 'direction' and value not in (-1, 1)):
-                raise AudioError('Invalid orbit control.')
-        self.orbit.update(changes)
-        self._send_control(''.join(f'{key} {value}\n' for key, value in changes.items()))
-
-    def set_room_amount(self, amount):
-        if not 0 <= amount <= 1:
-            raise AudioError('Room amount must be between 0 and 1.')
-        self.room_amount = amount
-        self._send_control('room ' + str(amount) + '\n')
+    def set_settings(self, settings):
+        try:
+            candidate = validate(settings)
+        except (ValueError, TypeError) as exc:
+            raise AudioError(str(exc)) from exc
+        self._send_control(command(candidate))
+        self.settings = candidate
 
     def _send_control(self, command):
         if self.processor is not None:
@@ -227,8 +214,8 @@ class Audio:
         try:
             binary = pathlib.Path(__file__).resolve().parent.parent / 'native/build/16d-processor'
             self.processor_name = '16d.processor.' + uuid.uuid4().hex
-            dataset = os.environ.get('SIXTEEND_HRTF', '/usr/share/libmysofa/MIT_KEMAR_normal_pinna.sofa')
-            self.processor = subprocess.Popen([str(binary), self.processor_name, str(self.effect), dataset],
+            dataset = hrtf_dataset(self.settings)
+            self.processor = subprocess.Popen([str(binary), self.processor_name, command(self.settings).strip(), dataset],
                                               stdin=subprocess.PIPE, text=True,
                                               stdout=subprocess.DEVNULL, stderr=self.errors)
             deadline = time.monotonic() + 10
@@ -244,8 +231,6 @@ class Audio:
                 time.sleep(.02)
             else:
                 raise AudioError('Playback processor did not become ready.')
-            self.set_orbit(**self.orbit)
-            self.set_room_amount(self.room_amount)
             self.processor_serial = props(processor)['object.serial']
             source = self.node(graph, SINK_NAME)
             target = next((o for o in self.devices(graph) if props(o).get('object.serial') == serial), None)

@@ -1,5 +1,7 @@
 # Live playback effects with a circular 16D headphone effect
 
+> Update (2026-12-12): [Master volume and effect chain](effect-chain-design.md) supersedes the single-effect, no-volume-slider, and no-persistence scope below. This document retains the earlier design and evidence.
+
 Published as [GitHub issue #7](https://github.com/istiaqueahmedarik/16d-adapter/issues/7), labeled `ready-for-agent`.
 
 ## Problem Statement
