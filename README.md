@@ -2,6 +2,20 @@
 
 A small Ubuntu desktop window that exposes **16d Virtual Speaker** as an audio output and forwards it to one selected physical output. Python controls the graph; audio stays in native PipeWire. This version supports stereo front-left/front-right output devices.
 
+## Desktop app
+
+After installation, open **16d Virtual Speaker** from Ubuntu's app menu or the desktop shortcut. No terminal is needed for normal use. The window opens stopped; select the output device and press Start. Saved effects, volume and your spatial profile carry over.
+
+For installation or updates from a built checkout:
+
+```sh
+/usr/bin/python3 tools/install_desktop.py
+```
+
+The per-user installer copies the Python application and built native processor into `~/.local/share/16d/app`, registers an app-menu entry and icon, and creates a trusted desktop shortcut when the desktop folder is enabled. `--no-desktop` installs only the app-menu entry. XDG data/desktop locations are respected. No sudo, login startup, output-device selection or automatic playback is added. The installed app works independently of the checkout. Re-run the installer after updating/building; an existing installed copy is retained as `app-backup-*` before replacement. Preferences and HRTF files remain in their existing locations.
+
+Desktop verification (2026-12-12): both installed entries pass `desktop-file-validate`; the desktop shortcut has `metadata::trusted=true`. GIO launches the registered entry and activates the existing single-instance window. An isolated command probe also launches successfully from an installation path containing spaces, and update installation retains the old app copy. Installed Python files and native binary match the tested checkout; saved profile B and its dataset are preserved. A fresh installed-copy live-audio test could not acquire its own window because a user-opened instance already owned the app ID; that session was preserved and disposable test outputs were removed. Earlier source-package playback/profile evidence remains applicable to the matching files; a fresh installed-copy physical listening run is not claimed.
+
 ## Run
 
 Requires a C compiler, PipeWire and libmysofa runtime/development libraries, the system MIT KEMAR SOFA dataset (`libmysofa1` on Ubuntu), an active desktop PipeWire/WirePlumber session, `pw-cli`, `pw-dump`, `pw-link`/`wpctl`/`pw-play`/`pw-record` (for verification), and the system Python bindings for GTK 4 (`python3-gi`, `gir1.2-gtk-4.0`). There are no pip dependencies or automatic startup changes.
