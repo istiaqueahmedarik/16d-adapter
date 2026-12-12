@@ -9,15 +9,18 @@ from gi.repository import Gtk
 
 class EffectsTest(effects_fixture.EffectsFixture):
     def test_explicit_effect_start_owns_complete_path_and_stop_preserves_sink(self):
-        effect = self.effect_selector()
-        self.assertEqual(effect.get_selected(), 0)
+        effect = self.motion_enabled()
+        self.assertEqual(int(effect.get_active()), 0)
         self.assertEqual(self.links(), [])
         self.assertFalse(self.start.get_sensitive())
         self.select('a')
-        effect.set_selected(1)
+        effect.set_active(True)
         self.assertEqual(self.links(), [])
         self.start.emit('clicked')
-        settle(lambda: self.stop.get_sensitive())
+        try:
+            settle(lambda: self.stop.get_sensitive())
+        except AssertionError:
+            self.fail(self.application.status.get_label())
         nodes = graph()
         processor = next(o for o in nodes if o['type'].endswith(':Node') and properties(o).get('node.name', '').startswith('16d.processor.'))
         source = speaker_nodes()[0]
@@ -80,7 +83,7 @@ class EffectsTest(effects_fixture.EffectsFixture):
                 self.assertTrue(np.all(dry[[2, 3], 1] > 2300), dry)
                 self.assertTrue(np.all(dry[[0, 1], 1] < 2), dry)
                 self.assertTrue(np.all(dry[[2, 3], 0] < 2), dry)
-                self.effect_selector().set_selected(1)
+                self.enable_16d(True)
                 wet = self.record(directory, 13)
                 self.assertTrue(np.isfinite(wet).all())
                 self.assertLess(np.max(np.abs(wet)), 16000)
@@ -110,7 +113,7 @@ class EffectsTest(effects_fixture.EffectsFixture):
 
     def test_processor_crash_silences_routes_and_requires_explicit_recovery(self):
         self.select('a')
-        self.effect_selector().set_selected(1)
+        self.enable_16d(True)
         self.start.emit('clicked')
         settle(lambda: self.stop.get_sensitive())
         self.crash_processor()

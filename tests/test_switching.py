@@ -24,6 +24,7 @@ def properties(obj):
 
 class SwitchingTest(fixture.WindowFixture):
     def setUp(self):
+        self.application.preferences.path.unlink(missing_ok=True)
         self.before = default_outputs()
         self.names = []
         hardware = next((o for o in graph() if o['type'].endswith(':Device')

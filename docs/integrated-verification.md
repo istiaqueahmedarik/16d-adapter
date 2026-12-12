@@ -1,5 +1,7 @@
 # Integrated verification — 2026-12-11
 
+> Update (2026-12-12): see [Master volume and effect chain](effect-chain-design.md) for the current implementation and verification. The baseline evidence below predates the chain and Master volume.
+
 **Functional software checks pass; physical acceptance and ≤1 ms remain unverified.**
 This record covers GitHub issue #5 against the integrated implementation at
 `130ef41`, plus the verification test in this commit. It does not close the issue's

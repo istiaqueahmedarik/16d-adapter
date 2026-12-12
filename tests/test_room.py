@@ -52,7 +52,7 @@ class RoomTest(effects_fixture.EffectsFixture):
                 self.assertGreater(np.max(dry[:, 0]), 11900)
                 self.assertLess(np.min(dry[:, 1]), -7900)
                 self.assertLess(np.count_nonzero(active), 10)
-                self.effect_selector().set_selected(1)
+                self.enable_16d(True)
                 tails = []
                 for amount in (0, .2, 1):
                     room.set_value(amount)

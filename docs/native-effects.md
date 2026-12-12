@@ -1,5 +1,21 @@
 # Native live playback effects (ticket #8)
 
+> Update (2026-12-12): [Master volume and effect chain](effect-chain-design.md) supersedes the single-effect, no-volume-slider, and no-persistence scope below. This document retains the earlier design and evidence.
+
+## Height path and position checks — 2026-12-12
+
+The listener reports that the previous renderer is enjoyable but feels only left/right on Galaxy Buds FE. This is a failed front/back/height listening result; the automated signal checks below did not establish perceptual acceptance.
+
+The current path replaces the earlier ±35° maximum, twice-per-circle elevation with one smooth rise and dip per orbit. With phase θ and intensity I, elevation in degrees is I × (60 sin θ + 20 sin² θ): +80° / −40° at full intensity, +48° / −24° at the existing 60% default. Horizontal azimuth still traverses 360°. Inspection of the installed KEMAR file finds 710 measurements spanning −40° to +90° elevation. These are requested rendering positions, not measured listener perceptions.
+
+Each 16D entry now offers 3D orbit or fixed Front (0° azimuth, 0° elevation), Behind (180°, 0°), Above (0°, +80°), Below (0°, −40°), Left (+90°, 0°), and Right (−90°, 0°). Above deliberately stays 10° away from the pole to retain two distinct stereo source positions. The stereo sources keep their ±20° azimuth offsets. Fixed checks use the same native HRTF convolution as the orbit; they disable artistic distance variation, freeze orbit phase and ignore period/intensity/direction. Room remains independent. Orbit controls are insensitive while a fixed check is selected. Returning to orbit resumes its preserved phase. Position changes use the existing 50 ms topology crossfade.
+
+All fixed filters are precomputed with the moving banks at startup; the callback uses the existing preallocated histories. No callback allocations, lookups, extra convolution stages, or direct-path delay were added. That algorithmic statement is not physical latency evidence. The new `chain2` control format adds a bounded position field per entry; the native engine still accepts the earlier `chain` format as moving orbit. Earlier saved preferences without a position field migrate to 3D orbit without changing existing parameters. Fixed selections are saved and restored, with playback still stopped at launch.
+
+For listening, compare Front → Behind → Above with the same voice/percussion material, one 16D entry, Room 0 and standalone Reverb disabled; then return to 3D orbit at full intensity. If fixed positions differ only in tone while remaining inside the head, the generic profile has not established a convincing spatial match. Increasing panning or adding reverb would not demonstrate that the missing cues are fixed. Headphone perception and physical latency remain unverified for this update.
+
+The pre-edit workspace archive, previous binary and diagnostic records are retained under ignored `native/build/spatial-2026-12-12/`. Verification results are recorded after testing in [listening acceptance](listening-acceptance.md).
+
 The GTK window starts stopped with Bypass selected. Start creates one native C
 PipeWire `pw_filter`, then installs exactly four owned links: virtual-speaker
 monitor FL/FR → processor FL/FR → selected output FL/FR. No direct parallel route
